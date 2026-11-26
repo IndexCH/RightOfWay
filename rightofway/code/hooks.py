@@ -21,7 +21,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Optional
 
-from ..core.interfaces import Intent, Outcome, Session
+from ..layers.interfaces import Intent, Outcome, Session
 from .ledger import CodeLedger, find_root
 from .messages import _span, changes_text, human_revert_text, human_unsure_text, loop_text, refusal_text, \
     revert_text, unsure_text, who   # noqa: F401  （旧的导入位置）

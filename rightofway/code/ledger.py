@@ -30,13 +30,13 @@ from . import lines as L
 
 HUMAN = R.HUMAN
 UNATTRIBUTED = R.UNATTRIBUTED              # 说不准是谁改的：按人的修改保护
-GIT = R.GIT                                # 人做的 git 操作（切分支、拉取……）带来的变化：和另一个 Agent 一样，只防按旧印象改
+GIT = "git"                                # 人做的 git 操作（切分支、拉取……）带来的变化：和另一个 Agent 一样，只防按旧印象改
 MAX_TEXT = 2_000_000                       # 超过这个大小、或者二进制的文件，整个文件算一行
 MAX_TRACK = 50_000_000                     # 超过这个大小的文件不管（例如大的贴图、模型）
 MAX_PLAIN = 20_000                         # 不是 git 仓库时最多管这么多个文件
 LOCKED = (".claude/settings.json", ".claude/settings.local.json")    # hooks 的配置：只有人能改（Agent 改了就改回）
 # 命令（Bash）执行超过这么多秒，这期间不是 git 带来的变化说不准是命令改的还是人改的（spec/design_code.md 3.4）
-BASH_WINDOW = R.QUICK_WINDOW
+BASH_WINDOW = float(os.environ.get("RIGHTOFWAY_BASH_WINDOW", R.QUICK_WINDOW))
 EDIT_EXPIRE = 300.0                        # 编辑开始之后这么久还没结算的，照实际结果结算
 FORMAT = 2                                 # 账本格式：2 = 追加写的日志（core.store）；1 = 整份的 state.json（照样读）
 
@@ -441,7 +441,8 @@ class CodeLedger:
         tree = self._head_tree() if moved and head else {}
         out = []
         for path, _old, new in changes:
-            author = R.observed_author(HUMAN, git=bool(moved and new is not None and tree.get(path) == git_blob_id(new)))
+            from_git = bool(moved and new is not None and tree.get(path) == git_blob_id(new))
+            author = GIT if from_git else R.observed_author(HUMAN)
             mark = self.apply_change(path, new, author)
             if mark:
                 out.append((path, mark, author))

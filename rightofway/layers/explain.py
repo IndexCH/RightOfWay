@@ -8,9 +8,9 @@ from __future__ import annotations
 import json
 from typing import Iterable, Optional
 
-from . import rules as R
-from .model import face_of, group_of
-from .positional import PositionalLedger, ranges
+from ..core import rules as R
+from ..core.positional import PositionalLedger, ranges
+from .model import KEEP_SELECTED, face_of, group_of
 
 
 # ---------------------------------------------------------------------------
@@ -53,7 +53,7 @@ def conflicts(skipped: list[dict], commands: list[dict], before: dict, raw: dict
         wanted = raw_values.get(cid, {}).get(face) if face and cid in raw else None
         if s_.get("precheck") and face:
             wanted = asked.get(((before.get(cid) or {}).get("name"), face))
-        if s_["reason"] in (R.KEEP_HUMAN, R.KEEP_SELECTED):
+        if s_["reason"] in (R.KEEP_HUMAN, KEEP_SELECTED):
             owner = "human"
         elif s_.get("by"):
             owner = f"agent:{s_['by']}"

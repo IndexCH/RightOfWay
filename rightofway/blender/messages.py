@@ -7,16 +7,22 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Optional
 
 from ..core import rules as R
+from ..layers.model import KEEP_SELECTED
 from .records import Records, display, label, split_unit
 
 if TYPE_CHECKING:
     from .changes import Values
     from .shared_session import AgentReport
 
-R_HUMAN, R_SELECTED, R_OTHER_AI, R_RESERVED = R.KEEP_HUMAN, R.KEEP_SELECTED, R.KEEP_OTHER_AGENT, R.KEEP_RESERVED
+R_HUMAN, R_SELECTED, R_OTHER_AI, R_RESERVED = R.KEEP_HUMAN, KEEP_SELECTED, R.KEEP_OTHER_AGENT, R.KEEP_RESERVED
 R_REVERTED = "reverted"
 BASELINE_ACTOR = R.BASELINE
-SOURCES = R.SOURCES
+SOURCES = {                           # 来源不明的几种来源（给人看的说法由各媒介自己写）
+    "external:unattributed": "结果没收到的那次执行前后",
+    "external:offline": "RightOfWay 没运行期间",
+    "external:reopened": "应用重新打开时",
+    "external:missed": "增量观察漏掉、全量核对时才发现的",
+}
 
 
 def display_actor(sess, actor: str, recipient: Optional[str]) -> str:

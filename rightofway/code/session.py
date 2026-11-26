@@ -10,7 +10,7 @@ from typing import Optional
 
 from ..core import loops as LOOPS
 from ..core import rules as R
-from ..core.interfaces import Decision, Intent, Outcome
+from ..layers.interfaces import Decision, Intent, Outcome
 from . import messages as M
 from .ledger import LOCKED, CodeLedger
 from .messages import changes_text, human_revert_text, human_unsure_text, loop_text, refusal_text, revert_text, \

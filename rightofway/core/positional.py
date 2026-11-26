@@ -355,7 +355,7 @@ class PositionalLedger:
         return out
 
     def unseen(self, agent: str, cid: Optional[str] = None, untold: bool = False) -> dict[str, list[dict]]:
-        """别人（人、别的 AI、git）在 agent 上次看之后改的、现在还在的部分：{容器: [区域]}。untold=True 时只要还没告诉过它的。"""
+        """别人（人、别的 AI）在 agent 上次看之后改的、现在还在的部分：{容器: [区域]}。untold=True 时只要还没告诉过它的。"""
         a = self.agent(agent)
         told = set(a.get("told") or ())
         out: dict[str, list[dict]] = {}
@@ -439,7 +439,7 @@ class PositionalLedger:
 
     # ---- 整理（存盘前）
     def forget(self, now: Optional[float] = None) -> None:
-        """别的 AI、git 留下的标记，所有（一天内活动过的）AI 都看过了，就不用再留（变成基线）；
+        """别的 AI 留下的标记，所有（一天内活动过的）AI 都看过了，就不用再留（变成基线）；
         不再被任何单元、墓碑引用的标记删掉；一天没动静的 AI、一天前的未结算执行也删掉。"""
         now = time.time() if now is None else now
         for a in [a for a, v in self.agents.items() if now - v.get("last", now) > FORGET_AFTER]:
@@ -450,7 +450,7 @@ class PositionalLedger:
 
         def settled(m: Optional[str], cid: str) -> bool:
             meta = self.marks.get(m or "") or {}
-            if not m or R.category(meta.get("author")) not in (R.AGENT, R.GIT):
+            if not m or R.category(meta.get("author")) != R.AGENT:
                 return False
             last = self.last(m)
             return all(R.judge(last, name, v.get("seen", {}).get(cid, -1)) is None

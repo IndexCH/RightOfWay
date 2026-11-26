@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional
 
-from .core.model import (KEEP_HUMAN, KEEP_LOCKED, KEEP_OTHER, KEEP_OTHER_AGENT, KEEP_RESERVED,
+from .layers.model import (KEEP_HUMAN, KEEP_LOCKED, KEEP_OTHER, KEEP_OTHER_AGENT, KEEP_RESERVED,
                          KEEP_SELECTED, Actor, ActorKind, Authority, AuthorityKind, Event, HumanTouched, ObjectState,
                          Occupancy, Permit, Settlement, VersionRecord, face_of, group_of)
 

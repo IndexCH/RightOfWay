@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 from .core import rules as R
-from .core.interfaces import capability_report
+from .layers.interfaces import capability_report
 from .core.positional import PositionalLedger
 
 

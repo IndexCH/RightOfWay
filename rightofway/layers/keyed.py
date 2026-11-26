@@ -19,12 +19,12 @@ import uuid
 from dataclasses import asdict
 from typing import Any, Callable, Iterable, Optional
 
-from . import loops as LOOPS
-from . import rules as R
+from ..core import loops as LOOPS
+from ..core import rules as R
 from .identity import suffix_pattern
 from .identity import verify as verify_identity
-from .invariants import is_deleted as _is_deleted
-from .model import (KEEP_HUMAN, KEEP_OTHER, KEEP_OTHER_AGENT, Actor, ActorKind,
+from ..core.invariants import is_deleted as _is_deleted
+from .model import (KEEP_HUMAN, KEEP_OTHER, KEEP_OTHER_AGENT, KEEP_SELECTED, Actor, ActorKind,
                     Authority, AuthorityKind, Event, HumanTouched, ObjectState, Occupancy, Permit, Settlement,
                     VersionRecord, group_of)
 
@@ -425,7 +425,7 @@ class KeyedLedger:
 
     def _temporary(self, agent_id: str, oid: str, obj: Optional[ObjectState] = None) -> Optional[dict]:
         occupied = obj.occupancy.holder if obj is not None and obj.occupancy is not None else None
-        return R.temporary(agent_id, selected=self._selected_by(oid) is not None,
+        return R.temporary(agent_id, other={"reason": KEEP_SELECTED} if self._selected_by(oid) is not None else None,
                            reserved=self.reservations.get(oid), occupied=occupied)
 
     def verdict(self, agent_id: str, oid: str, obj: Optional[ObjectState] = None,

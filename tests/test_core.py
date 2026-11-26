@@ -26,7 +26,7 @@ from rightofway.core.store import AppendLog
     (R.Last("a1", R.AGENT, 3), "a1", -1, None),                                  # 它自己
     (R.Last("a2", R.AGENT, 3), "a1", 2, R.KEEP_OTHER_AGENT),                     # 别的 AI：没看过这一版
     (R.Last("a2", R.AGENT, 3), "a1", 3, None),                                   # 看过了
-    (R.Last(R.GIT, None, 3), "a1", 2, R.KEEP_OTHER_AGENT),                       # git 和别的 AI 一样
+    (R.Last("git", None, 3), "a1", 2, R.KEEP_OTHER_AGENT),                       # git 和别的 AI 一样
     (R.Last("a1", R.AGENT, 3, held="yuan"), "a1", 9, R.KEEP_HUMAN),             # 违规改了人的：仍然归人
 ])
 def test_the_judgment_table(last, agent, seen, want):
@@ -45,7 +45,7 @@ def test_a_tombstone_is_judged_by_who_deleted_it():
 
 
 def test_temporary_blocks_and_the_gate():
-    assert R.temporary("a1", selected=True)["reason"] == R.KEEP_SELECTED
+    assert R.temporary("a1", other={"reason": "selected"})["reason"] == "selected"
     assert R.temporary("a1", reserved=("a2", 1e12))["reason"] == R.KEEP_RESERVED
     assert R.temporary("a2", reserved=("a2", 1e12)) is None                      # 留给它自己的
     assert R.temporary("a1", reserved=("a2", 0.0)) is None                       # 到期了
@@ -194,7 +194,7 @@ def test_conformance(key):
     rep = C.run(_make(key))
     want = {t: EXPECT.get(key, {}).get(t, "protected") for t in C.SCENARIOS}
     assert rep["scenarios"] == want, rep["details"]
-    assert rep["passed"] and set(rep["capabilities"]) == set(__import__("rightofway.core.interfaces", fromlist=["x"]).CAPABILITIES)
+    assert rep["passed"] and set(rep["capabilities"]) == set(__import__("rightofway.layers.interfaces", fromlist=["x"]).CAPABILITIES)
 
 
 @pytest.mark.parametrize("key", DRIVERS)

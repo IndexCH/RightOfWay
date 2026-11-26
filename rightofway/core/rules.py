@@ -8,47 +8,37 @@
   没人改过（基线），或者已经交还       能
   它自己                               能
   人，或者来源不明                     不能，直到人交还（人的提交算交还：适配侧观察到提交时调用交还）
-  别的 AI，或者 git                    先看过这一版，才能改
+  别的 AI（以及适配侧起名的其他作者）   先看过这一版，才能改
 
 "人或来源不明改的、还没交还"是一种状态（hold），和"最后是谁改的"分开记：AI 违规改了人改过的东西，账本照实记这个 AI
 改的，但这个单元仍然是人的（第 6 节）。所以先看 hold，再看最后是谁改的。
 
-暂时不能改的情况（temporary）：人正在改（占用；可选"选中就算在改"），两个 AI 冲突后预留给其中一个（默认 30 秒）。
+暂时不能改的情况（temporary）：人正在改（占用），两个 AI 冲突后预留给其中一个，或者适配侧报来的别的暂时原因。
 总闸（gate）：人暂停了全部 AI、有一次执行的结果还没查清、这个 AI 违规后被暂停——什么都不放行。
 
 意图层的出口（tighten）：许可单可以被一个可选的层再收紧（多保持一些单元），任何东西都不能放松它。
 """
 from __future__ import annotations
 
-import os
 import time
 from dataclasses import dataclass
-from typing import Callable, Iterable, Optional
+from typing import Callable, Optional
 
 # ---------------------------------------------------------------------------
 # 统一术语：谁
 # ---------------------------------------------------------------------------
 HUMAN, AGENT, EXTERNAL = "human", "agent", "external"      # 操作者的种类
 BASELINE = "baseline"                 # 基线：没人改过（开始协作前就在的样子）
-GIT = "git"                           # 人做的 git 操作带来的变化：和别的 AI 一样，只防按旧印象改
 EXTERNAL_PREFIX = "external:"         # 来源不明：external:<来源>，和人的修改一样保护
-UNATTRIBUTED = "external:unattributed"
-SOURCES = {                           # 来源不明的几种来源（给人看的说法由各媒介自己写）
-    "external:unattributed": "结果没收到的那次执行前后",
-    "external:offline": "RightOfWay 没运行期间",
-    "external:reopened": "应用重新打开时",
-    "external:missed": "增量观察漏掉、全量核对时才发现的",
-}
+UNATTRIBUTED = "external:unattributed"   # 来源不明里最常用的一种：结果没收到的那次执行前后
 
 # ---------------------------------------------------------------------------
 # 统一术语：为什么要保持（许可单里每个要保持的单元带一个原因）
 # ---------------------------------------------------------------------------
 KEEP_HUMAN = "human"                  # 人改过（或来源不明），或者人正在改（占用）
-KEEP_SELECTED = "selected"            # 人正选中着（"选中就算在改"选项）
 KEEP_OTHER_AGENT = "other_agent"      # 别的 AI（或 git）在这个 AI 上次看之后改过（后到的让先到的）
 KEEP_RESERVED = "reserved"            # 预留给了另一个 AI
 KEEP_LOCKED = "locked"                # 只有人能改的单元（人永远不交还的那种，例如 RightOfWay 自己的配置）
-KEEP_OTHER = "other"
 
 
 def is_external(author: Optional[str]) -> bool:
@@ -56,11 +46,10 @@ def is_external(author: Optional[str]) -> bool:
 
 
 def category(author: Optional[str], kind: Optional[str] = None) -> str:
-    """作者的类别：baseline | human | external | git | agent。kind 是登记的操作者种类（有的话以它为准）。"""
+    """作者的类别：baseline | human | external | agent。kind 是登记的操作者种类（有的话以它为准）。
+    不是人、不是来源不明的，都按 AI 算（包括适配侧自己起名的作者，例如版本控制带来的变化）。"""
     if author is None or author == BASELINE:
         return BASELINE
-    if author == GIT:
-        return GIT
     if kind == EXTERNAL or is_external(author):
         return EXTERNAL
     if kind == HUMAN:
@@ -113,11 +102,11 @@ def judge_tombstone(last: Last, agent: str, seen: Optional[int]) -> Optional[dic
 # ---------------------------------------------------------------------------
 # 暂时不能改的情况
 # ---------------------------------------------------------------------------
-def temporary(agent: str, *, selected: bool = False, reserved: Optional[tuple[str, float]] = None,
+def temporary(agent: str, *, other: Optional[dict] = None, reserved: Optional[tuple[str, float]] = None,
               occupied: Optional[str] = None, now: Optional[float] = None) -> Optional[dict]:
-    """人选中着（选项打开时才传 selected=True）、预留给别的 AI（没到期）、人正在改（占用）。顺序就是报告原因的顺序。"""
-    if selected:
-        return {"reason": KEEP_SELECTED}
+    """适配侧报来的暂时原因（other，例如人正选中着）、预留给别的 AI（没到期）、人正在改（占用）。顺序就是报告原因的顺序。"""
+    if other:
+        return dict(other)
     if reserved is not None and reserved[0] != agent and reserved[1] > (time.time() if now is None else now):
         return {"reason": KEEP_RESERVED, "by": reserved[0]}
     if occupied:
@@ -162,14 +151,11 @@ def tighten(agent: str, keep: dict, layer: Optional[Tightener]) -> dict:
 # ---------------------------------------------------------------------------
 # 谁做的：观察到的变化记在谁名下
 # ---------------------------------------------------------------------------
-def observed_author(human: str, source: Optional[str] = None, git: bool = False) -> str:
-    """AI 的执行之外看到的变化：都是人的——除了两种。说不准是谁的（结果没查清的那次执行前后、应用重开过、RightOfWay
-    没运行、增量观察漏掉……）记为来源不明 external:<来源>，和人的修改一样保护；人的版本控制操作带来的（变成了 git 里的样子）
-    记为 git，和别的 AI 一样只防按旧印象改。"""
+def observed_author(human: str, source: Optional[str] = None) -> str:
+    """AI 的执行之外看到的变化：都是人的。说不准是谁的（source：适配侧给的来源，例如结果没查清的那次执行前后）
+    记为来源不明 external:<来源>，和人的修改一样保护。"""
     if source:
         return source if source.startswith(EXTERNAL_PREFIX) else EXTERNAL_PREFIX + source
-    if git:
-        return GIT
     return human
 
 
@@ -177,7 +163,7 @@ def observed_author(human: str, source: Optional[str] = None, git: bool = False)
 # 结算：不能原子执行、事后才知道改了什么的执行（例如一条命令）
 # ---------------------------------------------------------------------------
 # 不能原子执行的执行：这么多秒以内结束的，人插进来的可能很小，变化算 AI 的；更久的说不准是谁的
-QUICK_WINDOW = float(os.environ.get("RIGHTOFWAY_BASH_WINDOW", "3"))
+QUICK_WINDOW = 3.0
 
 
 @dataclass(frozen=True)
@@ -230,80 +216,3 @@ def refuse_whole(hits: dict, separable: bool) -> bool:
     separable=False（一次编辑里的几行互相关联，例如改名）：整次拒绝，一个单元都不改；
     separable=True（每个单元各自独立，例如一条命令设的几个属性）：去掉不能改的，其余照常。"""
     return bool(hits) and not separable
-
-
-def opaque_blocked(kept: dict, *, around: bool, restore_deleted: bool, destructive: bool,
-                   no_delete: bool, keep_alive: Optional[dict] = None) -> Optional[dict]:
-    """一次不知道会改哪些单元的工具调用，执行前按对象预检查（design_v0.5.md 12.8 第 1 步）：
-    整个对象都要保持的，不执行；应用侧事后恢复不了的（不能包在快照和恢复之间，或者恢复不了删除而这个调用可能删除），不执行。
-    kept：这个对象要保持的面 {面或 "*": 原因}。返回不执行的原因，None 表示可以执行。"""
-    if "*" in kept:
-        return kept["*"]
-    if kept and not around:
-        return next(iter(kept.values()))
-    if destructive and no_delete and not restore_deleted:
-        return next(iter(kept.values()), None) or (keep_alive or None)
-    return None
-
-
-# ---------------------------------------------------------------------------
-# 结果没收到：查清的办法（design_v0.5.md 14.2、14.8）
-# ---------------------------------------------------------------------------
-@dataclass(frozen=True)
-class LostDecision:
-    action: str                  # settle | finish | not_executed | unattributed | wait
-    executed: bool = False       # unattributed 时：确知执行了（开始了、没交回结果）
-    why: str = ""
-
-
-def resolve_lost(*, journal: int, status: Optional[str], same_boot: bool, seen: bool, has_token: bool,
-                 app_restarted: bool) -> LostDecision:
-    """一次发出去、结果没收到的执行，按应用侧记的日志查清。只有两种情况能说"没执行"：应用记了 not_executed；
-    或者应用执行前就记"开始了"（journal ≥ 2），而这次启动以来根本没收到过这张许可单。开始了、没交回结果的，是
-    "执行了，结果说不清"，不是"没执行"。查不回来的差异说不准是谁的，按人的修改保护。"""
-    if not journal:
-        return LostDecision("unattributed", why="接入代码不记执行结果")
-    if status == "done":
-        return LostDecision("settle")
-    if status == "begun" and has_token and same_boot:
-        return LostDecision("finish")
-    never_arrived = status is None and same_boot and not seen and journal >= 2
-    if status == "not_executed" or never_arrived:
-        return LostDecision("not_executed")
-    if status in ("started", "failed", "begun") or (same_boot and seen):
-        why = {"started": "执行开始了，但没有交回结果", "failed": "执行了，但收尾出错，结果交不回来",
-               "begun": "工具调用开始了，收尾的状态没了"}.get(status, "收到过这张许可单，结果已经不在日志里")
-        return LostDecision("unattributed", executed=True, why=why)
-    why = ("应用重新打开过，记的结果没了" if app_restarted
-           else "接入代码执行前不记\"开始了\"，查不到结果不能说明没执行" if status is None else "执行状态说不清")
-    return LostDecision("unattributed", why=why)
-
-
-def resolve_failed_finish(status: Optional[str]) -> LostDecision:
-    """补做工具调用的收尾时出错了：看应用侧的日志。收尾在应用里出错（记了 failed）→ 执行了，结果说不清；
-    记了 done → 照常结算；还是 begun → 请求没到应用（传输的问题），继续等。"""
-    if status == "failed":
-        return LostDecision("unattributed", executed=True, why="工具调用之后的收尾出错，结果交不回来")
-    if status == "done":
-        return LostDecision("settle")
-    return LostDecision("wait")
-
-
-def suspects(plan: dict[str, list[str]], keep_alive: Iterable[str], before: dict, after: dict) -> list[str]:
-    """确知执行了、结果却说不清时：许可单里要保持的（以及不许删的祖先），现在和发出前不一样的对象。
-    可能是 AI 改了、没恢复成：和违规一样提醒人、暂停这个 AI，人看过再让它继续（14.8）。
-    before / after：{对象编号: {"fp", "aspects": {面: 指纹}}}。"""
-    out = set()
-    for g, faces in (plan or {}).items():
-        b, a = before.get(g), after.get(g)
-        if b is None:
-            continue
-        if a is None:
-            out.add(g)
-        elif "*" in faces:
-            if a.get("fp") != b.get("fp"):
-                out.add(g)
-        elif any((a.get("aspects") or {}).get(f) != (b.get("aspects") or {}).get(f) for f in faces):
-            out.add(g)
-    out |= {g for g in keep_alive or () if g in before and g not in after}
-    return sorted(out)

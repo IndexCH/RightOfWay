@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from typing import Optional
 
-from ..core import explain as X
+from ..layers import explain as X
 from ..core import rules as R
 from ..core.positional import ranges
 from . import lines as L
@@ -28,7 +28,7 @@ def who_author(led, author: str) -> str:
         return "来源不明（说不准是谁改的，按人的修改保护）"
     if cat == R.EXTERNAL:
         return "来源不明"
-    if cat == R.GIT:
+    if author == "git":
         return "git 操作（切换分支、拉取等）"
     return (led.agents.get(author) or {}).get("name") or author
 

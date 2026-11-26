@@ -20,7 +20,7 @@ import time
 from dataclasses import asdict
 from typing import Any, Iterable, Optional
 
-from .core.keyed import REIDENTIFY_RULE, KeyedLedger, ObservationError, ProtocolError, SeenMap
+from .layers.keyed import REIDENTIFY_RULE, KeyedLedger, ObservationError, ProtocolError, SeenMap
 from .merge import three_way_merge
 from .model import (
     Actor,
