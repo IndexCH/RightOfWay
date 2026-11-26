@@ -38,6 +38,7 @@ def fp(u: Any) -> Any:
 
 
 def is_deleted(content: Any) -> bool:
+    """接入层用 {"deleted": True, ...} 记录"已被删除"。"""
     return isinstance(content, dict) and content.get("deleted") is True
 
 
@@ -105,9 +106,4 @@ def check_said(applied: Iterable[str], said_kept: Iterable[tuple[str, str]], bef
 
 
 def dedupe(vs: list[Violation]) -> list[Violation]:
-    seen, out = set(), []
-    for v in vs:
-        if v not in seen:
-            seen.add(v)
-            out.append(v)
-    return out
+    return list(dict.fromkeys(vs))

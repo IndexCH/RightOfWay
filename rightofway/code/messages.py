@@ -21,7 +21,7 @@ def who(led, mark: str) -> str:
 
 
 def who_author(led, author: str) -> str:
-    cat = X.author_category(author)
+    cat = R.category(author)
     if cat == R.HUMAN:
         return "人"
     if author == R.UNATTRIBUTED:

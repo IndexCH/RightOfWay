@@ -53,9 +53,7 @@ R_RESERVED = KEEP_RESERVED      # 别的 AI 刚被拒、正在重试，暂时留
 R_OTHER = KEEP_OTHER
 R_REVERTED = "reverted"         # 不在许可单里、但应用把它改回去了（接入代码多恢复了）
 # 来源说不准的变化（design_v0.5.md 14.2、14.3），记在 external:<来源> 名下，和人的修改一样保护
-SOURCES = {"external:unattributed": "结果没收到的那次执行前后", "external:offline": "RightOfWay 没运行期间",
-           "external:reopened": "应用重新打开时",
-           "external:missed": "增量观察漏掉、全量核对时才发现的"}      # design_v0.5.md 第 16 节
+SOURCES = R.SOURCES
 
 
 @dataclass

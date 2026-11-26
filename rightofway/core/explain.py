@@ -9,6 +9,7 @@ import json
 from typing import Iterable, Optional
 
 from . import rules as R
+from .model import face_of, group_of
 from .positional import PositionalLedger, ranges
 
 
@@ -25,25 +26,11 @@ def hit_items(led: PositionalLedger, hits: dict[str, dict]) -> list[dict]:
     return out
 
 
-def handback_span(items: Iterable[dict]) -> Optional[tuple[int, int]]:
-    """要人交还的范围（从 1 开始、两端都含）：碰到的人的、来源不明的单元的最小、最大位置。没有就是 None。"""
-    rs = [r for it in items if it["reason"] in ("human", "unattributed", "locked") for r in it["units"]]
-    if not rs:
-        return None
-    return min(r[0] for r in rs), max(r[1] for r in rs)
-
-
-def author_category(author: Optional[str]) -> str:
-    """说明里怎么称呼作者：baseline | human | external | git | agent（措辞由媒介定）。"""
-    return R.category(author)
-
-
 # ---------------------------------------------------------------------------
 # 按编号的容器（单元编号写成"对象编号#面"）
 # ---------------------------------------------------------------------------
 def split(uid: str) -> tuple[str, Optional[str]]:
-    g, _, face = uid.partition("#")
-    return g, face or None
+    return group_of(uid), face_of(uid)
 
 
 def conflicts(skipped: list[dict], commands: list[dict], before: dict, raw: dict, after: dict,

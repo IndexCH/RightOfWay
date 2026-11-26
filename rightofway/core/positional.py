@@ -84,6 +84,19 @@ def hits(owners: list[Optional[str]], points: list[dict], ops: list[Opcode],
     return out
 
 
+def group_by_mark(owners: list[Optional[str]], points: Optional[Iterable[dict]],
+                  wanted: Callable[[str], bool]) -> dict[str, dict]:
+    """标记符合 wanted 的单元和墓碑，按标记分组：{标记: {"units": [位置...], "points": [墓碑...]}}。"""
+    out: dict[str, dict] = {}
+    for k, m in enumerate(owners):
+        if m is not None and wanted(m):
+            out.setdefault(m, {"units": [], "points": []})["units"].append(k)
+    for p in points or ():
+        if wanted(p["id"]):
+            out.setdefault(p["id"], {"units": [], "points": []})["points"].append(p)
+    return out
+
+
 def ranges(positions: Iterable[int]) -> list[tuple[int, int]]:
     """位置（从 0 开始）合并成连续的段，返回从 1 开始、两端都含的 (起, 止)。"""
     out: list[tuple[int, int]] = []
@@ -220,7 +233,7 @@ class PositionalLedger:
 
     def hits(self, cid: str, ops: list[Opcode], agent: str, n_old: int, human_only: bool = False) -> dict[str, dict]:
         """agent 按对应关系 ops 改这个容器，会碰到哪些不能改的标记：{标记: {"units", "points"}}（现在的坐标）。
-        human_only：只有人能改的容器（rules.locked）：任何改动都算碰到（调用方已经确认内容确实变了）。"""
+        human_only：只有人能改的容器（rules.KEEP_LOCKED）：任何改动都算碰到（调用方已经确认内容确实变了）。"""
         if human_only:
             units = [k for tag, i1, i2, _j1, _j2 in ops if tag != "equal" for k in range(i1, i2)]
             return {R.KEEP_LOCKED: {"units": units, "points": [] if units else [{"id": R.KEEP_LOCKED, "pos": 0, "count": 0}]}}
@@ -232,14 +245,7 @@ class PositionalLedger:
     def all_protected(self, cid: str, agent: str) -> dict[str, dict]:
         """这个容器里对这个 AI 不能改的全部（事先算不出结果的执行只能这样粗查）。"""
         e = self.containers.get(cid) or {}
-        out: dict[str, dict] = {}
-        for k, m in enumerate(unrle(e.get("owners"))):
-            if m is not None and self.protected(m, agent, cid):
-                out.setdefault(m, {"units": [], "points": []})["units"].append(k)
-        for p in e.get("points") or ():
-            if self.protected(p["id"], agent, cid):
-                out.setdefault(p["id"], {"units": [], "points": []})["points"].append(p)
-        return out
+        return group_by_mark(unrle(e.get("owners")), e.get("points"), lambda m: self.protected(m, agent, cid))
 
     def reason(self, mid: str) -> str:
         """说明用的原因类别：locked | human | unattributed | stale（只从账本来）。"""
@@ -342,14 +348,7 @@ class PositionalLedger:
         agent 为 None 时只列对所有 AI 都受保护的（人和来源不明的）。"""
         out: dict[str, list[dict]] = {}
         for cid, e in sorted(self.containers.items()):
-            owners = unrle(e.get("owners"))
-            by: dict[str, dict] = {}
-            for k, m in enumerate(owners):
-                if m is not None and self.protected(m, agent, cid):
-                    by.setdefault(m, {"units": [], "points": []})["units"].append(k)
-            for p in e.get("points") or ():
-                if self.protected(p["id"], agent, cid):
-                    by.setdefault(p["id"], {"units": [], "points": []})["points"].append(p)
+            by = group_by_mark(unrle(e.get("owners")), e.get("points"), lambda m: self.protected(m, agent, cid))
             for m, d in sorted(by.items(), key=lambda kv: (kv[1]["units"] or [p["pos"] for p in kv[1]["points"]])[0]):
                 out.setdefault(cid, []).append({"mark": m, "author": self.marks[m]["author"],
                                                 "units": ranges(d["units"]), "points": d["points"]})
@@ -364,20 +363,12 @@ class PositionalLedger:
             if cid is not None and p != cid:
                 continue
             seen = a["seen"].get(p, -1)
-            owners = unrle(e.get("owners"))
-            by: dict[str, dict] = {}
 
             def fresh(m: str) -> bool:
                 meta = self.marks.get(m) or {}
                 return (meta.get("author") not in (None, agent) and meta.get("version", 0) > seen
                         and not (untold and m in told))
-            for k, m in enumerate(owners):
-                if m is not None and fresh(m):
-                    by.setdefault(m, {"units": [], "points": []})["units"].append(k)
-            for pt in e.get("points") or ():
-                if fresh(pt["id"]):
-                    by.setdefault(pt["id"], {"units": [], "points": []})["points"].append(pt)
-            for m, d in by.items():
+            for m, d in group_by_mark(unrle(e.get("owners")), e.get("points"), fresh).items():
                 out.setdefault(p, []).append({"mark": m, "author": self.marks[m]["author"],
                                               "units": ranges(d["units"]), "points": d["points"],
                                               "protected": self.protected(m, agent, p)})

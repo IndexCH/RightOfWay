@@ -23,6 +23,7 @@ from . import loops as LOOPS
 from . import rules as R
 from .identity import suffix_pattern
 from .identity import verify as verify_identity
+from .invariants import is_deleted as _is_deleted
 from .model import (KEEP_HUMAN, KEEP_OTHER, KEEP_OTHER_AGENT, Actor, ActorKind,
                     Authority, AuthorityKind, Event, HumanTouched, ObjectState, Occupancy, Permit, Settlement,
                     VersionRecord, group_of)
@@ -1078,7 +1079,6 @@ class KeyedLedger:
         self.permits = {pid: _permit_from(self, d) for pid, d in state["permits"].items()}
         self.in_doubt = dict(state["in_doubt"])
         self.reservations = {}
-        self.ops = {}
         self._mark_saved()
         self._emit("ledger/loaded", objects=len(self.objects), openPermits=sorted(self.permits))
 
@@ -1099,11 +1099,6 @@ class _Pinned:
 
     def get(self, uid: str, default: Any = None) -> Any:
         return self.base if uid == self.uid else default
-
-
-def _is_deleted(content: Any) -> bool:
-    """接入层用 {"deleted": True, ...} 记录"对象已被删除"。"""
-    return isinstance(content, dict) and content.get("deleted") is True
 
 
 _IDENTITY_KEYS = ("name", "type", "parent", "kind", "display")

@@ -47,7 +47,7 @@ KEEP_HUMAN = "human"                  # 人改过（或来源不明），或者�
 KEEP_SELECTED = "selected"            # 人正选中着（"选中就算在改"选项）
 KEEP_OTHER_AGENT = "other_agent"      # 别的 AI（或 git）在这个 AI 上次看之后改过（后到的让先到的）
 KEEP_RESERVED = "reserved"            # 预留给了另一个 AI
-KEEP_LOCKED = "locked"                # 只有人能改的单元（例如 RightOfWay 自己的配置）
+KEEP_LOCKED = "locked"                # 只有人能改的单元（人永远不交还的那种，例如 RightOfWay 自己的配置）
 KEEP_OTHER = "other"
 
 
@@ -123,11 +123,6 @@ def temporary(agent: str, *, selected: bool = False, reserved: Optional[tuple[st
     if occupied:
         return {"reason": KEEP_HUMAN}
     return None
-
-
-def locked() -> dict:
-    """只有人能改的单元（人永远不交还的那种，例如 RightOfWay 自己的配置）。"""
-    return {"reason": KEEP_LOCKED}
 
 
 def gate(agent: str, *, paused: bool = False, in_doubt: Optional[dict] = None,
