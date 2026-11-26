@@ -4,7 +4,7 @@
 日志长了（行数、字节数超过上限，或者比快照还大）就整份重写一次（压缩）：先写临时文件，再 os.replace 换掉，
 存到一半退出也不会留下坏文件。最后一行没写完（追加到一半退出）就读到它前面为止。
 
-快照可以带一个"附属文件"（side）：很大、只在压缩时才需要重写的部分（例如 3D 的观察缓存）单独存
+快照可以带一个"附属文件"（side）：很大、只在压缩时才需要重写的部分单独存
 （<账本>.obs.<编号>），快照里记着它的名字。先写新的附属文件，再换账本，最后删掉旧的附属文件。
 
 只用标准库。"""
@@ -17,7 +17,7 @@ from typing import Any, Optional
 
 
 class FileLock:
-    """跨平台的文件锁（同一个账本可能有好几个进程同时在用，例如几个 hook 一起跑）。"""
+    """跨平台的文件锁（同一个账本可能有好几个进程同时在用）。"""
 
     def __init__(self, path: str, timeout: float = 60.0) -> None:
         self.path, self.timeout, self.fh = path, timeout, None
@@ -76,7 +76,7 @@ class AppendLog:
 
     # ---- 读
     def read(self) -> Optional[tuple[str, Any, list[dict]]]:
-        """("log", 快照, [变化...])：追加写的日志；("whole", 记录, [])：整份的旧格式（一个 JSON）；文件不在或读不懂：None。"""
+        """("log", 快照, [变化...])；文件不在、读不懂、或者不是这种日志：None。"""
         try:
             with open(self.path, encoding="utf-8") as fh:
                 first = fh.readline()
@@ -84,11 +84,9 @@ class AppendLog:
                     head = json.loads(first)
                 except ValueError:
                     head = None
-                if isinstance(head, dict) and head.get("t") == "snap":
-                    rest = fh.read()
-                else:
-                    fh.seek(0)
-                    return ("whole", json.load(fh), [])
+                if not (isinstance(head, dict) and head.get("t") == "snap"):
+                    return None
+                rest = fh.read()
         except (OSError, ValueError):
             return None
         deltas, nbytes = [], len(first.encode("utf-8"))

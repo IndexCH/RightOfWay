@@ -36,7 +36,7 @@ UNATTRIBUTED = "external:unattributed"   # 来源不明里最常用的一种：�
 # 统一术语：为什么要保持（许可单里每个要保持的单元带一个原因）
 # ---------------------------------------------------------------------------
 KEEP_HUMAN = "human"                  # 人改过（或来源不明），或者人正在改（占用）
-KEEP_OTHER_AGENT = "other_agent"      # 别的 AI（或 git）在这个 AI 上次看之后改过（后到的让先到的）
+KEEP_OTHER_AGENT = "other_agent"      # 别的 AI 在这个 AI 上次看之后改过（后到的让先到的）
 KEEP_RESERVED = "reserved"            # 预留给了另一个 AI
 KEEP_LOCKED = "locked"                # 只有人能改的单元（人永远不交还的那种，例如 RightOfWay 自己的配置）
 
@@ -86,13 +86,13 @@ def judge(last: Last, agent: str, seen: Optional[int]) -> Optional[dict]:
     if cat in (HUMAN, EXTERNAL):
         return None                                   # 人改的、已经交还
     if seen is not None and seen >= last.stamp:
-        return None                                   # 别的 AI、git：这一版它看过了
+        return None                                   # 别的 AI：这一版它看过了
     return {"reason": KEEP_OTHER_AGENT, "by": last.author}
 
 
 def judge_tombstone(last: Last, agent: str, seen: Optional[int]) -> Optional[dict]:
-    """墓碑（删掉的单元、对象、文件）：AI 能不能把它补回来。和单元用同一张表，看的是删掉它的是谁（last.author）：
-    人或来源不明删的，人交还之前不能补回；它自己删的能；别的 AI、git 删的，先看过这次删除。
+    """墓碑（删掉的单元）：AI 能不能把它补回来。和单元用同一张表，看的是删掉它的是谁（last.author）：
+    人或来源不明删的，人交还之前不能补回；它自己删的能；别的 AI 删的，先看过这次删除。
     AI 违规删掉了人改过的东西时，这个单元仍然归人（hold），但删掉它的是这个 AI——墓碑按删的人算，不按 hold 算。"""
     if category(last.author, last.kind) not in (HUMAN, EXTERNAL):
         last = Last(last.author, last.kind, last.stamp, None)
@@ -104,7 +104,7 @@ def judge_tombstone(last: Last, agent: str, seen: Optional[int]) -> Optional[dic
 # ---------------------------------------------------------------------------
 def temporary(agent: str, *, other: Optional[dict] = None, reserved: Optional[tuple[str, float]] = None,
               occupied: Optional[str] = None, now: Optional[float] = None) -> Optional[dict]:
-    """适配侧报来的暂时原因（other，例如人正选中着）、预留给别的 AI（没到期）、人正在改（占用）。顺序就是报告原因的顺序。"""
+    """适配侧报来的暂时原因（other）、预留给别的 AI（没到期）、人正在改（占用）。顺序就是报告原因的顺序。"""
     if other:
         return dict(other)
     if reserved is not None and reserved[0] != agent and reserved[1] > (time.time() if now is None else now):
@@ -160,7 +160,7 @@ def observed_author(human: str, source: Optional[str] = None) -> str:
 
 
 # ---------------------------------------------------------------------------
-# 结算：不能原子执行、事后才知道改了什么的执行（例如一条命令）
+# 结算：不能原子执行、事后才知道改了什么的执行
 # ---------------------------------------------------------------------------
 # 不能原子执行的执行：这么多秒以内结束的，人插进来的可能很小，变化算 AI 的；更久的说不准是谁的
 QUICK_WINDOW = 3.0
@@ -174,17 +174,42 @@ class WindowDecision:
 
 
 def settle_window(*, hits: bool, quick: bool, from_reference: bool, deleted: bool, lost: bool,
-                  human_only: bool = False) -> WindowDecision:
+                  locked: bool = False) -> WindowDecision:
     """一次不能原子执行的执行（执行期间人也可能在改）结束后，一个容器里的变化算谁的、要不要放回。
     hits：这个变化碰到了这个 AI 不能改的单元；quick：执行很快就结束了（人插进来的可能很小）；
-    from_reference：变化之后的样子正好是一个已知的参照（例如 git 的 HEAD 或暂存区：多半是命令做的）；
+    from_reference：变化之后的样子正好是一个已知的参照（多半是命令做的）；
     deleted：整个容器被删掉了；lost：没等到结束通知（结果没收到），变化一律说不准是谁的；
-    human_only：只有人能改的容器，碰到了就放回，不管多久。"""
-    if human_only and hits:
+    locked：只有人能改的容器，碰到了就放回，不管多久。"""
+    if locked and hits:
         return WindowDecision("agent", restore=True)
     if not lost and (quick or from_reference or (deleted and hits)):
         return WindowDecision("agent", restore=hits)
     return WindowDecision("unattributed", backup_before=hits)
+
+
+# ---------------------------------------------------------------------------
+# 结算：能原子执行的执行（快照 → 执行 → 放回，一次做完），逐个单元归类
+# ---------------------------------------------------------------------------
+KEPT, BREACH, REVERTED = "kept", "breach", "reverted"
+APPLIED, CREATED, SIDE_EFFECT = "applied", "created", "side_effect"
+
+
+def classify(before, raw, final, *, required: bool) -> Optional[str]:
+    """一次执行结束后，一个单元归哪一类。三个指纹（None：不存在）：执行前、执行后（放回前）、最终。
+    required：许可单要求保持它。AI 动过它 = 执行后和执行前不一样。
+      最终和执行前一样：AI 没动过 → None（没事发生）；动过、要保持 → kept（保持住了）；动过、不用保持 → reverted（多放回了）。
+      最终和执行前不一样：要保持 → breach（违规：没保持住）；
+                          不用保持：就是 AI 改成的样子 → applied（执行前没有的是 created）；别的样子 → side_effect（连带变化）。"""
+    attempted = raw != before
+    if final == before:
+        if not attempted:
+            return None
+        return KEPT if required else REVERTED
+    if required:
+        return BREACH
+    if attempted and final == raw:
+        return CREATED if before is None else APPLIED
+    return SIDE_EFFECT
 
 
 @dataclass(frozen=True)

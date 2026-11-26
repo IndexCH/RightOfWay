@@ -1,11 +1,11 @@
-"""三条不变量（spec/core.md 第 6 节；design_v0.5.md 第 3 节）：应用里的实际状态、账本、说明三者一致。
+"""三条不变量（spec/core.md 第 6 节）：应用里的实际状态、账本、说明三者一致。
 
 对所有媒介都一样，只比单元和指纹（单元编号 → 内容；内容是带 "fp" 的 dict，或者就是指纹本身）：
 I1 账本 = 实际：账本里每个单元的指纹和应用里的一致；账本记为已删除的，应用里没有；应用里有的，账本里也有。
 I2 保持的就是保持的：许可单要求保持的单元，执行后要么没变，要么被记成违规。
 I3 说的都是真的：告诉 AI "已生效"的，应用里就是它改成的样子；"没有生效、保留了原来的"，应用里和账本里都还是原来的样子。
 
-这里只读，不改任何东西。各媒介把自己的记录换成单元再调用（3D：rightofway/invariants.py；文本：一致性测试）。"""
+这里只读，不改任何东西。各媒介把自己的记录换成单元再调用。"""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -13,7 +13,7 @@ from typing import Any, Callable, Iterable, Optional
 
 I1, I2, I3 = "I1", "I2", "I3"
 RULES = {
-    I1: "账本和场景不一致",
+    I1: "账本和应用里的实际状态不一致",
     I2: "要保持的部分被改了，却没有记为违规",
     I3: "告诉 Agent 的和实际不一致",
 }
@@ -54,14 +54,14 @@ def check_ledger(ledger: Iterable[tuple[str, Any, str]], actual: dict[str, Any],
         w = where(uid, led)
         if is_deleted(led):
             if got is not None:
-                out.append(Violation(I1, uid, w, "账本记为已删除，场景里还在"))
+                out.append(Violation(I1, uid, w, "账本记为已删除，应用里还在"))
         elif got is None:
-            out.append(Violation(I1, uid, w, f"账本里还在（最后由 {author} 写入），场景里没有"))
+            out.append(Violation(I1, uid, w, f"账本里还在（最后由 {author} 写入），应用里没有"))
         elif fp(got) != fp(led):
             out.append(Violation(I1, uid, w, f"内容不一致（账本最后由 {author} 写入）"))
     for uid, u in sorted(actual.items()):
         if uid not in tracked:
-            out.append(Violation(I1, uid, where(uid, u), "场景里有，账本里没有"))
+            out.append(Violation(I1, uid, where(uid, u), "应用里有，账本里没有"))
     return out
 
 
@@ -88,16 +88,16 @@ def check_said(applied: Iterable[str], said_kept: Iterable[tuple[str, str]], bef
     for uid in applied:
         want, got = raw.get(uid), final.get(uid)
         if want is None and got is not None:
-            out.append(Violation(I3, uid, where(uid), "说 Agent 的删除已生效，但场景里还在"))
+            out.append(Violation(I3, uid, where(uid), "说 Agent 的删除已生效，但应用里还在"))
         elif want is not None and fp(got) != fp(want):
-            out.append(Violation(I3, uid, where(uid), "说 Agent 的修改已生效，但场景里不是它改成的样子"
-                                 + ("（场景里没有）" if got is None else "")))
+            out.append(Violation(I3, uid, where(uid), "说 Agent 的修改已生效，但应用里不是它改成的样子"
+                                 + ("（应用里没有）" if got is None else "")))
     for uid, reason in said_kept:
         if uid in breach:
             continue
         was, got = before.get(uid), final.get(uid)
         if fp(got) != fp(was):
-            out.append(Violation(I3, uid, where(uid), f"说没有生效、保留了原来的（{reason}），但场景里"
+            out.append(Violation(I3, uid, where(uid), f"说没有生效、保留了原来的（{reason}），但应用里"
                                  + ("没有了" if got is None else "已经变了")))
         led = ledger_content(uid) if ledger_content is not None else None
         if led is not None and not is_deleted(led) and fp(led) != fp(was):

@@ -9,14 +9,15 @@ import json
 from typing import Iterable, Optional
 
 from ..core import rules as R
-from ..core.positional import PositionalLedger, ranges
+from ..core.ledger import Ledger
+from ..core.positional import ranges
 from .model import KEEP_SELECTED, face_of, group_of
 
 
 # ---------------------------------------------------------------------------
 # 按位置的容器
 # ---------------------------------------------------------------------------
-def hit_items(led: PositionalLedger, hits: dict[str, dict]) -> list[dict]:
+def hit_items(led: Ledger, hits: dict[str, dict]) -> list[dict]:
     """一次修改碰到的不能改的部分，按位置排好：[{"mark", "reason": locked|human|unattributed|stale, "author",
     "positions": [位置...], "units": [(起, 止)], "points": [墓碑...]}]。"""
     out = []

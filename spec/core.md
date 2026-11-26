@@ -8,6 +8,13 @@
 | 日期 | 2026-11-04 |
 | 许可 | CC BY 4.0 |
 
+> **2026-11-26：核心收到最小。** `rightofway/core/` 现在只有换任何媒介、任何应用、任何 AI 侧都用得上的部分：
+> `rules.py`（规则）、`ledger.py`（账本：标记，两种容器）、`positional.py`、`invariants.py`、`loops.py`、`store.py`。
+> 下文提到的 `core/keyed.py`、`core/model.py`、`core/identity.py`、`core/explain.py`、`core/interfaces.py` 搬到了
+> `rightofway/layers/`；`rules.py` 里按应用侧执行日志查清的规则搬到了 `layers/lost.py`；git、bash、选中这些名字回到了各自的适配里；
+> 不再读旧格式的账本。文本文件 + Claude Code hooks 直接跑在核心的账本上。3D 这条路仍然用 `layers/keyed.py`
+> （带内容和版本历史的对象账本，判断只问 `core/rules.py`），还没有迁到 `core/ledger.py` 的按编号容器上。
+
 以前规则写了两遍：3D 一套（`runtime.py` 加 `shared_session.py`），代码一套（`code/ledger.py` 加 `hooks.py`），规则相同，代码、数据结构和叫法各是一套。现在只有一份核心，两边都调用它（P9）。核心只认识**单元**：有编号、有指纹、值能写成文字。它不知道这个单元是一个属性、一行，还是一个单元格。
 
 ## 1 统一术语

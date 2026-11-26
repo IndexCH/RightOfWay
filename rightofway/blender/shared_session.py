@@ -1327,14 +1327,12 @@ class SharedSession:
 
     def _load(self, path: str) -> bool:
         """接着存下的账本用。必须是同一个文档（接入代码报的 document）、同样的粒度，否则不用（返回 False）。
-        认两种：追加写的日志（format 2，core.store）；整份重写的旧账本（format 1，读进来之后下一次落盘整份重写成 format 2）。"""
+        只认追加写的日志（format 2，core.store）。"""
         log = AppendLog(path, self.COMPACT_LINES, self.COMPACT_BYTES)
         got = log.read()
         if got is None:
             return False
-        kind, head, deltas = got
-        if kind == "whole":
-            return isinstance(head, dict) and head.get("format") == 1 and self._load_v1(head)
+        _kind, head, deltas = got
         ss = head.get("ss") or {}
         doc = self.capabilities.get("document")
         if (head.get("format") != 2 or doc is None or ss.get("document") != doc
@@ -1383,36 +1381,6 @@ class SharedSession:
             av.old_values.update({c: dict(v) for c, v in (x.get("old_values") or {}).items()})
         if d.get("ss"):
             self._apply_small(d["ss"])
-
-    def _load_v1(self, st: dict) -> bool:
-        """旧账本（format 1，整份重写）：照旧读进来，没人改过的单元也都建了记录（下一次落盘整份重写成 format 2）。"""
-        doc = self.capabilities.get("document")
-        if (doc is None or st.get("document") != doc
-                or st.get("granularity") != self.granularity or st.get("scene") != self.scene):
-            return False
-        app = dict(self.rt.app)
-        self.rt.load_state(st["runtime"])
-        self.rt.app = app
-        self._view, self.values = dict(st["view"]), {c: dict(v) for c, v in st["values"].items()}
-        self.selected = set(st["selected"])
-        self.agent_views = {}
-        for a, v in st["agent_views"].items():           # 那时存的是整份：只留和现在不一样的
-            av = self.agent_views[a] = AgentView(time=v["time"])
-            recs, vals = v["recs"], v["values"]
-            for c in set(recs) | set(self._view):
-                if recs.get(c) != self._view.get(c):
-                    av.old[c] = recs.get(c)
-                    av.old_values[c] = dict(vals.get(c) or {})
-        self.agent_names.update(st["agent_names"])
-        self.human_deleted, self.aliases = st["human_deleted"], st["aliases"]
-        self.labels, self._n_op, self._n_step = st["labels"], st["n_op"], st["n_step"]
-        self._doubts, self._tokens, self._notes = st["doubts"], st["tokens"], st["notes"]
-        self._alerted = {tuple(x) for x in st["alerted"]}
-        if self.sparse:
-            self._use_baseline(self._view)
-        self._finish_load()
-        self._log = None                                 # 下一次落盘整份重写
-        return True
 
     def _finish_load(self) -> None:
         for actor, kind in ((self.human, ActorKind.HUMAN), (BASELINE_ACTOR, ActorKind.AGENT)):

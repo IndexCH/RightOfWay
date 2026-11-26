@@ -50,7 +50,7 @@ def _excerpt(led, path: str, r: tuple[int, int]) -> str:
 
 
 def _point_text(p: dict) -> str:
-    if p.get("file"):
+    if p.get("whole"):
         return "整个文件被删掉了"
     head = f"第 {p['pos']} 行之后" if p["pos"] else "文件开头"
     gone = "；".join(t for t in p.get("text") or () if t.strip())

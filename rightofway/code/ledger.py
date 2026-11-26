@@ -24,7 +24,8 @@ import zlib
 from typing import Iterator, Optional
 
 from ..core import rules as R
-from ..core.positional import PositionalLedger, empty_state, equal_spans
+from ..core.ledger import Ledger, empty_state
+from ..core.positional import equal_spans
 from ..core.store import AppendLog, FileLock   # noqa: F401  （FileLock 也从这里导出，兼容）
 from . import lines as L
 
@@ -38,7 +39,8 @@ LOCKED = (".claude/settings.json", ".claude/settings.local.json")    # hooks 的
 # 命令（Bash）执行超过这么多秒，这期间不是 git 带来的变化说不准是命令改的还是人改的（spec/design_code.md 3.4）
 BASH_WINDOW = float(os.environ.get("RIGHTOFWAY_BASH_WINDOW", R.QUICK_WINDOW))
 EDIT_EXPIRE = 300.0                        # 编辑开始之后这么久还没结算的，照实际结果结算
-FORMAT = 2                                 # 账本格式：2 = 追加写的日志（core.store）；1 = 整份的 state.json（照样读）
+FORMAT = 3                                 # 账本格式（core.ledger 的状态，存成追加写的日志 core.store）；别的格式不读，从头开始
+SECTIONS = ("notes",)                       # 代码适配自己的分区：等着告诉每个 AI 的话
 
 
 def store_dir(root: str, home: Optional[str] = None) -> str:
@@ -80,24 +82,11 @@ def as_lines(data: Optional[bytes]) -> list[bytes]:
     return L.split_lines(data)
 
 
-def _migrate_v1(st: dict) -> dict:
-    """整份的旧账本（format 1）：分区换成核心的叫法（files → containers，pending → permits，bash → command）。"""
-    st = dict(st)
-    st["containers"] = st.pop("files", {})
-    pending = st.pop("pending", {})
-    if isinstance(pending, dict):
-        pending = {t: ({**op, "kind": "command"} if isinstance(op, dict) and op.get("kind") == "bash" else op)
-                   for t, op in pending.items()}
-    st["permits"] = pending
-    st["format"] = FORMAT
-    return st
-
-
 class CodeLedger:
     def __init__(self, root: str, home: Optional[str] = None) -> None:
         self.root = os.path.realpath(root)
         self.dir = store_dir(self.root, home)
-        self.core = PositionalLedger(self._fresh())
+        self.core = Ledger(self._fresh(), SECTIONS)
         self.file = AppendLog(os.path.join(self.dir, "state.json"), compact_lines=200, compact_bytes=256 << 10,
                               head_ratio=2.0)
         self._git: Optional[bool] = None
@@ -123,14 +112,10 @@ class CodeLedger:
         st, deltas = None, []
         if got is not None and got[0] == "log" and got[1].get("format") == FORMAT and self._same(got[1]):
             st, deltas = {k: v for k, v in got[1].items() if k != "t"}, got[2]
-        elif got is not None and got[0] == "whole" and isinstance(got[1], dict) and got[1].get("format") == 1 \
-                and self._same(got[1]):
-            st = _migrate_v1(got[1])
-            self.file.ready = False                 # 下一次存盘整份重写成新格式
         if st is None:
             st = self._fresh()
             self.file.ready = False
-        self.core = PositionalLedger(st)
+        self.core = Ledger(st, SECTIONS)
         for d in deltas:
             self.core.apply_delta(d)
         self.core.mark_saved()
@@ -138,6 +123,11 @@ class CodeLedger:
 
     def _save(self) -> None:
         self.core.forget()
+        for name, a in self.core.agents.items():                 # 已经不在账本里的标记，不用再记"告诉过了"
+            told = [m for m in a.get("told") or () if m in self.core.marks]
+            if told != list(a.get("told") or ()):
+                a["told"] = told
+                self.core.touch("agents", name)
         os.makedirs(self.dir, exist_ok=True)
         if self.file.due():
             self.file.write_snapshot(self.core.snapshot())
@@ -398,7 +388,7 @@ class CodeLedger:
         ops = L.diff(old_lines, as_lines(new))
         if not L.changed(ops) and sha256(old) == sha256(new):
             return {}
-        return self.core.hits(path, ops, agent, len(old_lines), human_only=path in LOCKED)
+        return self.core.hits(path, ops, agent, len(old_lines), locked=path in LOCKED)
 
     def protected_regions(self, agent: Optional[str] = None) -> dict[str, list[dict]]:
         return self.core.protected_regions(agent)
@@ -407,22 +397,29 @@ class CodeLedger:
     # Agent 的视图
     # ------------------------------------------------------------------
     def agent(self, agent: str, name: Optional[str] = None) -> dict:
-        return self.core.agent(agent, name)
+        a = self.core.agent(agent, name)
+        a.setdefault("told", [])                 # 已经告诉过它的别人的修改（标记）
+        a.setdefault("refusals", {})             # 它被拒了几次（反复改改不动时提醒人）
+        return a
 
     def see(self, agent: str, path: str) -> None:
         self.core.see(agent, path)
 
     def unseen(self, agent: str, path: Optional[str] = None, untold: bool = False) -> dict[str, list[dict]]:
-        return self.core.unseen(agent, path, untold)
+        return self.core.unseen(agent, path, skip=self.agent(agent)["told"] if untold else ())
 
     def tell(self, agent: str, regions: dict[str, list[dict]]) -> None:
-        self.core.tell(agent, regions)
+        a = self.agent(agent)
+        a["told"] = sorted(set(a["told"]) | {r["mark"] for rs in regions.values() for r in rs})
 
     def note(self, agent: str, text: str) -> None:
-        self.core.note(agent, text)
+        self.state["notes"].setdefault(agent, []).append(text)
+        self.core.touch("notes", agent)
 
     def take_notes(self, agent: str) -> list[str]:
-        return self.core.take_notes(agent)
+        if agent in self.state["notes"]:
+            self.core.touch("notes", agent)
+        return self.state["notes"].pop(agent, [])
 
     # ------------------------------------------------------------------
     # 观察：执行之外的变化
@@ -432,7 +429,7 @@ class CodeLedger:
         除了人做的 git 操作（HEAD 变了、文件和新的 HEAD 一样）记为 git。有 Agent 的命令在执行（不是原子的）时，
         先不记（说不准是谁的），等那条命令结算。人提交（commit）之后，提交进去的行交还（变成基线）。"""
         self._expire()
-        running, busy = self.core.open_scope()
+        running, busy = self._open_scope()
         if running:
             return []
         changes = self.scan(skip=frozenset(busy))
@@ -451,12 +448,21 @@ class CodeLedger:
             self.release_committed(tree)
         return out
 
+    def _open_scope(self) -> tuple[bool, set[str]]:
+        """现在还在执行、不能原子执行的：(有没有一条命令在执行（整个仓库都说不准）, 正在被编辑的文件)。
+        这期间看到的变化先不记在谁名下，等它结算。"""
+        now = time.time()
+        running = any(op.get("kind") == "command" and op.get("until", 0) > now for op in self.pending.values())
+        busy = {op["path"] for op in self.pending.values() if op.get("kind") == "edit"}
+        return running, busy
+
     def _expire(self) -> None:
-        """没等到结束通知的执行（core：positional.expired）：编辑照实际结果结算；命令这期间的变化说不准是谁的。"""
-        for tid, action in self.core.expired(edit_after=EDIT_EXPIRE):
-            if action == "settle":
+        """没等到结束通知的执行：编辑过了一会儿还没结算的，照实际结果结算；命令过了它的时限的，这期间的变化说不准是谁的。"""
+        now = time.time()
+        for tid, op in sorted(self.pending.items()):
+            if op.get("kind") == "edit" and now - op.get("time", now) > EDIT_EXPIRE:
                 self.settle_edit(tid)
-            else:
+            elif op.get("kind") == "command" and op.get("until", now) <= now:
                 self.settle_bash(tid, author=UNATTRIBUTED)
 
     def release_committed(self, tree: Optional[dict[str, str]] = None) -> list[str]:
@@ -492,11 +498,11 @@ class CodeLedger:
     # ------------------------------------------------------------------
     def begin_edit(self, agent: str, tid: str, path: str, intended: Optional[bytes], tool: str) -> None:
         e = self.files.get(path)
-        self.core.open_permit(tid, agent, "edit", tool=tool, path=path, base=(e or {}).get("sha"),
+        self.core.open_permit(tid, agent, kind="edit", tool=tool, path=path, base=(e or {}).get("sha"),
                               intended=self.put(intended) if intended is not None else None)
 
     def begin_bash(self, agent: str, tid: str, timeout_s: float) -> None:
-        self.core.open_permit(tid, agent, "command", until=round(time.time() + timeout_s + 60, 3), head=self.head())
+        self.core.open_permit(tid, agent, kind="command", until=round(time.time() + timeout_s + 60, 3), head=self.head())
 
     def cancel(self, tid: str) -> None:
         self.core.end_permit(tid)
@@ -533,7 +539,7 @@ class CodeLedger:
         if op is None:
             return {"status": "unknown", "files": [], "reverted": [], "unsure": []}
         agent = op["agent"]
-        _running, busy = self.core.open_scope()
+        _running, busy = self._open_scope()
         changes = self.scan(skip=frozenset(busy))
         took = time.time() - op.get("time", time.time())
         refs: dict[str, set] = {}
@@ -546,7 +552,7 @@ class CodeLedger:
             hits = self.check(agent, path, new)
             d = R.settle_window(hits=bool(hits), quick=took <= BASH_WINDOW,
                                 from_reference=new is not None and git_blob_id(new) in refs.get(path, ()),
-                                deleted=new is None, lost=author is not None, human_only=path in LOCKED)
+                                deleted=new is None, lost=author is not None, locked=path in LOCKED)
             if d.restore:
                 reverted.append({"path": path, "hits": hits, "backup": self.revert(path, old, new, tid)})
                 continue
@@ -605,7 +611,7 @@ class CodeLedger:
     def release(self, path: Optional[str] = None, first: Optional[int] = None, last: Optional[int] = None) -> list[dict]:
         """人交还（核心：hand_back）：path 为 None 时全部；只给 path 时整个文件；给了行号（从 1 开始、两端都含）时只交还这几行。
         返回交还了的 [{"path", "units": [(起, 止)], "points": n}]。"""
-        return self.core.hand_back(path, first, last)
+        return [{**d, "path": d["container"]} for d in self.core.hand_back(path, first, last)]
 
 
 def dump(led: CodeLedger) -> str:
