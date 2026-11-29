@@ -132,6 +132,11 @@ class Ledger:
             return self.held(mid)
         return self.verdict(mid, agent, cid) is not None
 
+    def has_seen(self, agent: str, mid: str) -> bool:
+        """agent 看过这个标记的那一版了（它上次看这个容器，是在这次修改之后）。"""
+        meta = self.marks.get(mid)
+        return meta is not None and self.seen(agent, meta["container"]) >= meta.get("version", 0)
+
     def has_held(self, cid: str) -> bool:
         return any(self.held(m) for m in marks_in(self.containers.get(cid) or {}))
 
@@ -424,6 +429,26 @@ class Ledger:
         if out:
             self.log("release", items=[o["container"] for o in out])
         return out
+
+    def hand_back_hits(self, cid: str, hits: dict[str, dict], by: str = "human") -> dict:
+        """交还按位置的容器里一次修改碰到的那些（hits：Ledger.hits 的结果）：只交还碰到的、归人的位置和墓碑，
+        同一次人的修改里没碰到的照旧归人。by：谁做的决定（人自己，或者替人判断的一层），记在标记和日志里。
+        返回 {"container", "units": [(起, 止)], "points": 去掉了几个墓碑}。"""
+        e = self.containers.get(cid) or {}
+        owners = unrle(e.get("owners"))
+        done = sorted({k for d in hits.values() for k in d["units"]
+                       if k < len(owners) and owners[k] is not None and self.held(owners[k])})
+        if done:
+            mark = self.new_mark(R.HUMAN, cid, e.get("version", 0), released=True, released_by=by)
+            for k in done:
+                owners[k] = mark
+        gone = {(p["id"], p["pos"]) for d in hits.values() for p in d["points"] if self.held(p["id"])}
+        keep = [p for p in e.get("points") or [] if (p["id"], p["pos"]) not in gone]
+        pts = len(e.get("points") or []) - len(keep)
+        if done or pts:
+            self.update_container(cid, owners=rle(owners), points=keep)
+            self.log("release", items=[cid], by=by)
+        return {"container": cid, "units": ranges(done), "points": pts}
 
     # ------------------------------------------------------------------
     # 整理（存盘前）

@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import contextlib
+import difflib
 import hashlib
 import json
 import os
@@ -82,6 +83,17 @@ def as_lines(data: Optional[bytes]) -> list[bytes]:
     return L.split_lines(data)
 
 
+def text_diff(path: str, old: Optional[bytes], new: Optional[bytes], limit: int = 3000) -> str:
+    """改前改后的差异（给意图判断看）。二进制或太大的文件只说变了。"""
+    if is_opaque(old) or is_opaque(new):
+        return f"{path}：二进制或很大的文件，内容变了"
+    a = (old or b"").decode("utf-8", "replace").splitlines()
+    b = (new or b"").decode("utf-8", "replace").splitlines()
+    head = "（新建的文件）\n" if old is None else "（整个文件被删掉了）\n" if new is None else ""
+    body = "\n".join(difflib.unified_diff(a, b, "改前", "改后", lineterm="", n=2))
+    return head + (body if len(body) <= limit else body[:limit] + "\n……（太长，截断了）")
+
+
 class CodeLedger:
     def __init__(self, root: str, home: Optional[str] = None) -> None:
         self.root = os.path.realpath(root)
@@ -90,6 +102,7 @@ class CodeLedger:
         self.file = AppendLog(os.path.join(self.dir, "state.json"), compact_lines=200, compact_bytes=256 << 10,
                               head_ratio=2.0)
         self._git: Optional[bool] = None
+        self.human_changes: list[dict] = []          # 这次看到的人的修改（改前改后的差异）：意图层取走
 
     # ------------------------------------------------------------------
     # 打开、存盘
@@ -437,12 +450,14 @@ class CodeLedger:
         moved = self.git and head != self.state.get("head")
         tree = self._head_tree() if moved and head else {}
         out = []
-        for path, _old, new in changes:
+        for path, old, new in changes:
             from_git = bool(moved and new is not None and tree.get(path) == git_blob_id(new))
             author = GIT if from_git else R.observed_author(HUMAN)
             mark = self.apply_change(path, new, author)
             if mark:
                 out.append((path, mark, author))
+                if author == HUMAN:
+                    self.human_changes.append({"path": path, "mark": mark, "diff": text_diff(path, old, new)})
         if moved:
             self.state["head"] = head
             self.release_committed(tree)

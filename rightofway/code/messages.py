@@ -67,23 +67,62 @@ def region_lines(led, path: str, d: dict, with_text: bool = True) -> list[str]:
     return out
 
 
-def refusal_text(led, agent: str, path: str, hits: dict[str, dict], tool: str) -> str:
+def refusal_text(led, agent: str, path: str, hits: dict[str, dict], tool: str, intent: bool = False) -> str:
+    """intent：开着意图判断。这时走到这里的"人改过的"都是 AI 还没看过的那一版（看过的会去问意图判断）。"""
     items = X.hit_items(led.core, hits)
     parts = [f"这次 {tool} 没有执行（整次拒绝，一行都没写）：它会改到按规则不能动的行。"]
     for it in items:
         if it["reason"] == "stale":
             parts.append(f"{who(led, it['mark'])} 在你上次读 {path} 之后改了这些行（你还没看过，不能按旧印象改）：")
+        elif intent and it["reason"] != "locked":
+            parts.append(f"{who(led, it['mark'])}改过这些地方，你还没读过改之后的版本（不能按旧印象改）：")
         else:
             parts.append(f"{who(led, it['mark'])}改过、还没交还的：")
         parts += region_lines(led, path, {"units": it["units"], "points": it["points"]})
     if any(it["reason"] == "stale" for it in items):
         parts.append("先重新读一遍这个文件，再只改别的部分。")
-    if any(it["reason"] != "stale" for it in items):
+    if intent and any(it["reason"] in ("human", "unattributed") for it in items):
+        parts.append("先重新读一遍这个文件。读过之后，你的修改只要不违背人的意图（不把人的修改改回去、不和它反着来），"
+                     "就可以改这些行；以人现在的内容为准。")
+    elif any(it["reason"] != "stale" for it in items):
         lo = min((r[0] for it in items for r in it["units"]), default=None)
         hi = max((r[1] for it in items for r in it["units"]), default=None)
         where = (f"{path}:{lo}" if lo == hi else f"{path}:{lo}-{hi}") if lo else path
         parts.append(f"以现在的内容为准，写进你之后的计划；只改别的部分。确实需要改这些行，请人交还（人可以在对话里输入：交还 {where}）。")
     return "\n".join(parts)
+
+
+def _hit_spans(hits: dict[str, dict]) -> str:
+    return "、".join([_span(r) for d in hits.values() for r in ranges(d["units"])]
+                    + [_point_text(p) for d in hits.values() for p in d["points"]]) or "删掉的地方"
+
+
+def intent_refusal_text(led, path: str, hits: dict[str, dict], tool: str, verdict) -> str:
+    unsure = verdict.decision != "refuse"
+    parts = [f"这次 {tool} 没有执行（整次拒绝，一行都没写）：它会改到人改过的地方，"
+             + ("而且看不出它是否符合人的意图（拿不准的一律不放行）。" if unsure else "而且和人的意图不一致。")]
+    if verdict.reason:
+        parts.append(f"原因：{verdict.reason}")
+    if verdict.human_intent:
+        parts.append(f"人在这里的意图（推断）：{verdict.human_intent}")
+    parts.append("人改过的地方：")
+    for _m, d in sorted(hits.items()):
+        parts += region_lines(led, path, d)
+    parts.append("以人现在的内容为准，写进你之后的计划。换一种不违背它的改法，或者只改别的部分；"
+                 "如果你认为人确实想要这次修改，先向人说明、问清楚，不要重复提交同样的修改。")
+    return "\n".join(parts)
+
+
+def intent_allowed_text(path: str, done: dict, verdict, backup: Optional[str]) -> str:
+    spans = "、".join(_span(r) for r in done["units"]) or "你删掉的地方"
+    return (f"RightOfWay：AI 改了你改过的 {path} {spans}，判断和你的意图一致"
+            + (f"（{verdict.reason}）" if verdict.reason else "") + "。"
+            + (f"你原来的版本在 {backup}。" if backup else ""))
+
+
+def intent_loop_text(path: str, hits: dict[str, dict], loops: list[str], verdict) -> str:
+    return (f"RightOfWay：AI 已经 3 次想改你改过的 {path} {_hit_spans({m: hits[m] for m in loops})}，"
+            f"都因为和你的意图不一致被拦下了" + (f"（{verdict.reason}）" if verdict.reason else "") + "。")
 
 
 def loop_text(led, path: str, hits: dict[str, dict], loops: list[str]) -> str:
@@ -158,8 +197,15 @@ def release_summary(done: list[dict]) -> str:
                     + (f"（{d['points']} 处删除）" if d["points"] else "") for d in done)
 
 
-def session_start_lines(regions: dict[str, list[dict]]) -> list[str]:
+def session_start_lines(regions: dict[str, list[dict]], intent: bool = False) -> list[str]:
     lines = [
+        "这个项目开着 RightOfWay（人和 AI 同时改代码时，人的意图优先，由 hooks 强制执行）：",
+        "- 人改过的行，你没读过改之后的版本就不能改：碰到这些行的 Edit/Write 会整次被拒（一行都不写），先重新读那个文件。",
+        "- 读过之后，你对这些行的修改会先判断是否违背人的意图（人对你说的话，以及人亲手做的修改表明的方向）："
+        "不违背就放行，违背或者看不出来就整次被拒，并告诉你原因。不要把人的修改改回去，也不要和它反着来。",
+        "- 命令（Bash）改到了人改过的行，那个文件会被整个改回去。",
+        "- 别的 AI 在你上次读某个文件之后改的行，你也不能按旧印象改：先重新读一遍这个文件。",
+    ] if intent else [
         "这个项目开着 RightOfWay（人和 AI 同时改代码时，人的修改优先，由 hooks 强制执行）：",
         "- 人改过、还没交还（也还没提交）的行，你不能改。碰到这些行的 Edit/Write 会整次被拒（一行都不写）；"
         "命令（Bash）改到了这些行，那个文件会被整个改回去。",

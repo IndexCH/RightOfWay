@@ -6,7 +6,8 @@
 （rightofway/core，经由文本文件这一侧 ledger.py）；要对 AI 说的话由 messages.py 从账本写出来。
 
 - 会话开始（SessionStart）：告诉 Agent 规则，以及现在哪些行受保护。
-- 人发消息（UserPromptSubmit）：人在消息里写"交还 路径:行"就交还；告诉 Agent 它上次看之后别人改了什么（R22）。
+- 人发消息（UserPromptSubmit）：记进意图记录（人说的）；告诉 Agent 它上次看之后别人改了什么（R22）。
+  人不需要交还：人改过的行，Agent 读过之后的修改由意图判断决定放不放行（layers/intent.py）。消息里写"交还 路径:行"仍然有效，但不需要。
 - 编辑之前（PreToolUse：Edit、MultiEdit、Write、NotebookEdit）：先算出这次编辑之后文件的样子，碰到不能动的行，
   整次编辑拒绝（一行都不写），告诉它是哪几行、现在是什么内容。
 - 命令之前（PreToolUse：Bash）：命令会改什么事先不知道，只记下"开始了"（开许可单）。
@@ -21,6 +22,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Optional
 
+from ..layers import intent as I
 from ..layers.interfaces import Intent, Outcome, Session
 from .ledger import CodeLedger, find_root
 from .messages import _span, changes_text, human_revert_text, human_unsure_text, loop_text, refusal_text, \
@@ -62,9 +64,11 @@ def intent_of(tool: str, ti: dict, tid: Optional[str]) -> Intent:
 def handle(payload: dict, home: Optional[str] = None, session: Optional[Session] = None) -> Result:
     """处理一次 hook 事件。返回退出码、要输出的 JSON、给 Claude Code 的标准错误。
     session：对面的应用侧（core.interfaces.Session）；默认是 cwd 所在项目的文本文件（code/session.py）。"""
+    if os.environ.get(I.INSIDE):
+        return Result()                              # 意图判断自己起的模型进程：它的事件不归 RightOfWay 管
     event = payload.get("hook_event_name") or ""
     cwd = payload.get("cwd") or os.getcwd()
-    s = session if session is not None else TextSession(find_root(cwd), home)
+    s = session if session is not None else TextSession(find_root(cwd), home, judge=I.default_judge())
     agent, name = agent_of(payload)
     if event == "SessionStart":
         lines = s.intro(agent, name)
@@ -84,8 +88,8 @@ def handle(payload: dict, home: Optional[str] = None, session: Optional[Session]
     tid = str(payload["tool_use_id"]) if payload.get("tool_use_id") else None
     if event == "PreToolUse":
         d = s.begin(agent, name, intent_of(tool, ti, tid))
-        if d.allowed:
-            return Result()
+        if d.allowed:                                # 放行；意图判断替人放行了人改过的行时，告诉人一声
+            return Result(0, {"systemMessage": d.alert}) if d.alert else Result()
         res = _deny(d.message)
         if d.alert:
             res.out["systemMessage"] = d.alert
