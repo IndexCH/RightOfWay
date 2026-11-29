@@ -149,6 +149,9 @@ def test_parse_reply_and_the_command_judge(tmp_path):
     v = I.command_judge(f'"{sys.executable}" "{script}"')({"path": "a.py"})
     assert v.decision == I.REFUSE and v.reason == "1"
     assert I.command_judge("definitely-not-a-command-xyz")({}).decision == I.UNSURE
+    # Windows 上带引号、带反斜杠的路径：引号去掉，反斜杠不动
+    assert I.split_command(r'"C:\Program Files\py\python.exe" "C:\tmp\j.py" -x', windows=True) == [
+        r"C:\Program Files\py\python.exe", r"C:\tmp\j.py", "-x"]
 
 
 def test_hooks_do_nothing_inside_the_judges_own_process(tmp_path):

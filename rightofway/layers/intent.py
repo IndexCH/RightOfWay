@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import tempfile
 import time
@@ -185,11 +186,24 @@ def parse_reply(text: str) -> Verdict:
     return Verdict(UNSURE, "判断没有给出能读懂的结果")
 
 
+def split_command(command: str, windows: Optional[bool] = None) -> list[str]:
+    """命令行 → 参数列表。Windows 上路径里的反斜杠照原样留着，只去掉两头的引号；程序名按 PATH 找到完整路径
+    （这样 npm 装的 claude.cmd 这类也能找到）。"""
+    windows = os.name == "nt" if windows is None else windows
+    if windows:
+        parts = [p[1:-1] if len(p) >= 2 and p[0] == p[-1] == '"' else p for p in shlex.split(command, posix=False)]
+    else:
+        parts = shlex.split(command)
+    if parts:
+        parts[0] = shutil.which(parts[0]) or parts[0]
+    return parts
+
+
 def command_judge(command: Optional[str] = None, timeout: float = 45.0) -> Judge:
     """把请求交给一条命令判断：请求写成一段话从标准输入送进去，从标准输出读结果。
     命令默认取环境变量 RIGHTOFWAY_JUDGE_CMD，没有就是 `claude -p`。在临时目录里运行，并带上 INSIDE 这个环境变量，
     这样它不会读到这个项目的配置，它触发的 RightOfWay hooks 也什么都不做。"""
-    argv = shlex.split(command or os.environ.get("RIGHTOFWAY_JUDGE_CMD") or "claude -p", posix=os.name != "nt")
+    argv = split_command(command or os.environ.get("RIGHTOFWAY_JUDGE_CMD") or "claude -p")
 
     def judge(req: dict) -> Verdict:
         try:
