@@ -170,3 +170,13 @@ def test_without_a_judge_the_old_rule_still_holds(tmp_path):
     h.read("app.py")
     ok, why, _ = h.edit("app.py", "    return x * 1.3\n", "    return round(x * 1.3, 2)\n")
     assert not ok and "交还" in why
+
+
+def test_a_bom_coming_or_going_is_not_a_change_to_line_one(tmp_path):
+    h = H(tmp_path, I.ALLOW)
+    h.read("app.py")
+    with open(h.path("app.py"), "wb") as fh:                   # 人的编辑器存盘时加了 BOM，内容没变
+        fh.write(b"\xef\xbb\xbf" + APP.encode())
+    h.read("app.py")
+    assert h.ledger().protected_regions() == {}
+    assert h.write("app.py", APP.replace("x * 0.2", "x * 0.3"))[0] and h.asked == []   # AI 写回去时没带 BOM
