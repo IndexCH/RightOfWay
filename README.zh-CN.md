@@ -1,5 +1,13 @@
 # RightOfWay
 
+> **`main` 上现在有什么（2026-11-29）。** `main` 只放核心重写之后重新验证过的部分：最简核心（`rightofway/core`）、
+> 代码这条路（`rightofway/code`：Claude Code 的 hooks 和持续监视 `watch`）、意图层（`rightofway/layers`：人不需要交还，
+> 由意图判断决定 AI 的修改是否违背人的决定；监视进程在人停手后主动提出任务）。规则见 `spec/core.md`。
+>
+> **Blender、Unity、MCP 代理和早期的逐项提交模型在 `3d-pending` 分支上。** 核心重写之后它们还没有重新跑过。
+> 下文里讲到它们的部分，说的是那个分支，不是 `main`。
+
+
 **人的修改永远优先：由运行时强制执行，而不是靠提示词。**
 
 RightOfWay 是一个协议和它的参考运行时，用于人和 AI Agent 同时修改同一批东西：一个 Blender 场景、一个 Unity 场景、一个代码仓库。运行时站在 Agent 和应用之间。Agent 的工作和人刚做的修改撞在一起时，保留人的修改，撤回 Agent 冲突的那部分，并准确地告诉 Agent 发生了什么。
