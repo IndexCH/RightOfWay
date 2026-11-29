@@ -6,11 +6,21 @@
      违背、或者拿不准 → 不放行（拿不准一律按违背算）。
 放行之前，人的版本另存一份；放行之后告诉人一声，不需要人回应。
 
+防守只管一件事（窄）：AI 的修改有没有推翻人的修改。AI 多做了别的事，不归这里拦。
+
+人改过的行一旦放行，就记到了 AI 名下，账本不再保护它。所以放行的同时，判断要交回"这次修改之后仍然有效的意图"，
+每条带锚点（anchor）：代码里能确定地查到的东西。以后任何 AI 的修改让一个锚点不再成立，就再问一次判断，
+不管那一行现在记在谁名下。锚点只是触发条件：断了不等于拒绝，只是要问。第一版只有两种：
+  {"kind": "value", "name": "HANDLING_FEE", "value": "8"}   一个值：value 作为独立的词出现，同一行或上面 12 行以内有 name
+  {"kind": "symbol", "name": "price"}                       一个名字还在（函数、类、常量）
+有效的意图从清单里退出只按事件：被新的取代、人自己又改了那里、判断确认人要求了相反的修改。不按时间、不按数量。
+
 意图记录（IntentLog）：只追加的 JSONL，一行一条；另外生成一份 Markdown 给模型和人看。每条：
   source      stated（人说的：发给 AI 的消息）| edit（看到的人的修改：改前改后的差异）|
               inferred（从人的修改推断的）| decision（一次判断的结果）
   text        一句话；evidence：证据（消息原文、账本里的标记、文件和行）；confidence：high | medium | low
-  supersedes  它取代了哪一条（意图转向：旧的不删）
+  supersedes  它取代了哪几条（意图转向：旧的不删）
+  有效的意图：带锚点（evidence.anchors）、没被取代的 inferred
 说的和猜的分开：推断的（inferred）不能推翻人说的（stated）。
 
 判断由一个可以替换的函数做（Judge）：收到一份请求（dict），交回 Verdict。默认的实现把请求写成一段话，
@@ -19,6 +29,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -37,6 +48,7 @@ class Verdict:
     decision: str = UNSURE               # allow | refuse | unsure
     reason: str = ""                     # 为什么（告诉 AI 和人）
     human_intent: str = ""               # 判断时对人的意图的读法（记进意图记录，下次接着用）
+    intents: tuple = ()                  # 放行时：这次修改之后仍然有效的意图 [{"text", "anchors": [...]}]
 
     @property
     def allowed(self) -> bool:
@@ -44,6 +56,48 @@ class Verdict:
 
 
 Judge = Callable[[dict], Verdict]
+
+
+# ---------------------------------------------------------------------------
+# 锚点
+# ---------------------------------------------------------------------------
+NEAR = 12                                 # 值的锚点：name 要在同一行或上面这么多行以内
+
+
+def _word(token: str, extra: str = "") -> "re.Pattern":
+    return re.compile(r"(?<![\w" + extra + r"])" + re.escape(token) + r"(?![\w" + extra + r"])")
+
+
+def clean_anchor(a) -> Optional[dict]:
+    """模型交回的锚点：只留认识的两种、字段齐全的。"""
+    if not isinstance(a, dict):
+        return None
+    name, value = str(a.get("name") or "").strip(), str(a.get("value") or "").strip()
+    if a.get("kind") == "symbol" and name:
+        return {"kind": "symbol", "name": name}
+    if a.get("kind") == "value" and value:
+        return {"kind": "value", "name": name, "value": value}
+    return None
+
+
+def anchor_holds(a: dict, text: Optional[str]) -> bool:
+    """这个锚点在这份内容里成立吗。text 为 None：文件不存在。"""
+    if text is None:
+        return False
+    if a["kind"] == "symbol":
+        return bool(_word(a["name"]).search(text))
+    lines = text.splitlines()
+    value, name = _word(a["value"], "."), _word(a["name"]) if a.get("name") else None
+    for k, line in enumerate(lines):
+        if value.search(line) and (name is None or any(name.search(x) for x in lines[max(0, k - NEAR):k + 1])):
+            return True
+    return False
+
+
+def anchor_text(a: dict) -> str:
+    if a["kind"] == "symbol":
+        return f"名字 {a['name']} 还在"
+    return (f"{a['name']} 那里的值是 {a['value']}" if a.get("name") else f"值 {a['value']} 还在")
 
 
 # ---------------------------------------------------------------------------
@@ -68,8 +122,9 @@ class IntentLog:
         return out
 
     def add(self, source: str, text: str, evidence: Optional[dict] = None, confidence: str = "high",
-            supersedes: Optional[str] = None) -> dict:
+            supersedes=None) -> dict:
         items = self.entries()
+        supersedes = [supersedes] if isinstance(supersedes, str) else list(supersedes or ())
         e = {"id": f"i{len(items) + 1}", "time": round(time.time(), 3), "source": source, "text": text[:MAX_TEXT],
              "evidence": evidence or {}, "confidence": confidence, "supersedes": supersedes}
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
@@ -89,18 +144,70 @@ class IntentLog:
         if prev is not None and prev["text"] == text:
             return None
         return self.add("inferred", text, {"marks": sorted(marks), "path": path}, "medium",
-                        supersedes=prev["id"] if prev else None)
+                        supersedes=prev["id"] if prev and not prev["evidence"].get("anchors") else None)
+
+    # ---- 有效的意图（带锚点、没被取代）
+    def active(self, path: Optional[str] = None) -> list[dict]:
+        items = self.entries()
+        gone = superseded(items)
+        return [e for e in items if e["source"] == "inferred" and e["evidence"].get("anchors") and e["id"] not in gone
+                and (path is None or e["evidence"].get("path") == path)]
+
+    def broken(self, path: str, old: Optional[str], new: Optional[str]) -> list[dict]:
+        """把 path 的内容从 old 改成 new，会让哪些有效的意图的锚点不再成立（原来成立、改完不成立）。"""
+        return [e for e in self.active(path)
+                if any(anchor_holds(a, old) and not anchor_holds(a, new) for a in e["evidence"]["anchors"])]
+
+    def retire(self, ids, why: str, path: str) -> None:
+        if ids:
+            self.add("retired", why, {"path": path}, supersedes=sorted(ids))
+
+    def keep(self, path: str, intents, new: Optional[str], concerned, marks=()) -> list[dict]:
+        """一次放行之后：记下判断交回的、仍然有效的意图（锚点要在改完的内容里确实成立；和已有的一样就不重复记），
+        concerned 里的旧意图由它们取代；一条都没交回，旧的就退出（人要求了相反的修改）。"""
+        have = {json.dumps(e["evidence"]["anchors"], sort_keys=True) for e in self.active(path)
+                if e["id"] not in set(concerned)}
+        out, concerned = [], sorted(concerned)
+        for it in intents or ():
+            if not isinstance(it, dict):
+                continue
+            anchors = [a for a in (clean_anchor(x) for x in it.get("anchors") or ()) if a and anchor_holds(a, new)]
+            key = json.dumps(anchors, sort_keys=True)
+            text = str(it.get("text") or "").strip()
+            if not anchors or not text or key in have:
+                continue
+            have.add(key)
+            out.append(self.add("inferred", text, {"path": path, "anchors": anchors, "marks": sorted(marks)}, "medium",
+                                supersedes=concerned))
+        if concerned and not out:
+            self.retire(concerned, "判断放行了改动这些意图的修改，没有留下新的", path)
+        return out
 
     def edits_of(self, marks) -> list[dict]:
         marks = set(marks)
         return [e for e in self.entries() if e["source"] == "edit" and e["evidence"].get("mark") in marks]
 
 
+def superseded(entries: list[dict]) -> set:
+    out = set()
+    for e in entries:
+        s = e.get("supersedes")
+        out.update([s] if isinstance(s, str) else s or ())
+    return out
+
+
 def render(entries: list[dict], limit: int = 40) -> str:
-    """给模型和人看的样子：最近的若干条，被取代的标出来。"""
-    gone = {e["supersedes"] for e in entries if e.get("supersedes")}
-    names = {"stated": "人说的", "edit": "人改的", "inferred": "推断", "decision": "判断"}
-    lines = ["# 人的意图记录（从旧到新）", ""]
+    """给模型和人看的样子：先是现在有效的意图（带锚点），再是最近的若干条记录，被取代的标出来。"""
+    gone = superseded(entries)
+    names = {"stated": "人说的", "edit": "人改的", "inferred": "推断", "decision": "判断", "retired": "退出"}
+    lines = ["# 现在有效的意图", ""]
+    live = [e for e in entries if e["source"] == "inferred" and e["evidence"].get("anchors") and e["id"] not in gone]
+    for e in live:
+        lines.append(f"- [{e['id']}] {e['evidence'].get('path', '')}：{e['text']}（锚点："
+                     + "；".join(anchor_text(a) for a in e["evidence"]["anchors"]) + "）")
+    if not live:
+        lines.append("（没有）")
+    lines += ["", "# 人的意图记录（从旧到新）", ""]
     for e in entries[-limit:]:
         when = time.strftime("%m-%d %H:%M:%S", time.localtime(e["time"]))
         tag = names.get(e["source"], e["source"])
@@ -109,8 +216,9 @@ def render(entries: list[dict], limit: int = 40) -> str:
         head = f"- [{e['id']}] {when}（{tag}）"
         if e["id"] in gone:
             head += "（已被后面的取代）"
-        if e.get("supersedes"):
-            head += f"（取代 {e['supersedes']}）"
+        sup = e.get("supersedes")
+        if sup:
+            head += f"（取代 {sup if isinstance(sup, str) else '、'.join(sup)}）"
         body = e["text"].strip()
         lines.append(head + ("\n\n" + _indent(body) + "\n" if "\n" in body else " " + body))
     return "\n".join(lines) + "\n"
@@ -125,31 +233,42 @@ def _indent(text: str) -> str:
 # ---------------------------------------------------------------------------
 PROMPT = """You are the intent judge of RightOfWay. A human and an AI agent are editing the same project at the same
 time, and the human's intent has priority.
-The agent now wants to make an edit that touches lines the human changed by hand (or restores something the human
-deleted). The agent has already read the human's latest version.
-Decide whether this edit goes against the human's intent.
+The agent now wants to make an edit that would change something the human decided: lines the human changed by hand
+(the agent has read the human's latest version), something the human deleted, or an intent still in force.
 
-The human's intent has two sources, both listed in the "Intent record" below:
+Your question is narrow: does this edit UNDO or CONTRADICT what the human decided at the places listed below?
+Whether the rest of the edit is a good idea, or does more than the human asked for, is NOT your question. Extra work
+that leaves the human's decisions intact is allowed.
+
+The human's intent has two sources, both in the "Intent record" below:
 - Stated (labelled 人说的): messages the human sent to the agent. These are facts.
-- Edits (labelled 人改的): changes the human made by hand, shown as before/after diffs. Infer the direction the human
-  is heading from them. Entries labelled 推断 are earlier inferences (guesses); entries labelled 判断 are earlier verdicts.
+- Edits (labelled 人改的): changes the human made by hand, shown as before/after diffs. Infer what the human decided.
+"现在有效的意图" lists intents still in force, each with anchors (checkable facts about the code). Entries labelled 推断
+are earlier inferences (guesses); 判断 are earlier verdicts; 退出 marks intents that are no longer in force.
 Newer entries outweigh older ones. What the human stated outweighs what was inferred. A later action by the human
 can override something the human said earlier.
 
 How to decide:
-- allow: the edit keeps, extends or completes what the human's change achieved, or the human recently and explicitly
-  asked for exactly this change.
-- refuse: the edit reverts or erases the human's change, or moves in the opposite direction.
+- allow: the edit keeps what the human decided (possibly moved, renamed or restructured, with the same effect), or
+  the human recently and explicitly asked for exactly this change.
+- refuse: the edit reverts or erases the human's change, or sets things the opposite way, without the human asking.
 - unsure: you cannot tell. If you cannot tell, answer unsure. Do not guess.
 
-Output one JSON object and nothing else. Write "reason" and "human_intent" in the language the human uses:
-{{"decision": "allow" | "refuse" | "unsure", "reason": "one or two sentences, addressed to the agent and the human", "human_intent": "one sentence: what you think the human wants on these lines"}}
+If you allow, also say which of the human's decisions concerned here are STILL IN FORCE AFTER the edit, so they stay
+protected later ("intents"). Give each one or more anchors that hold in the file AFTER the edit. Two kinds only:
+  {{"kind": "value", "name": "<constant or function the value belongs to>", "value": "<the literal, e.g. 8 or 1.3>"}}
+  {{"kind": "symbol", "name": "<a function, class or constant name that must keep existing>"}}
+Only list decisions the human made (values the human set, names the human chose, things the human added). If the
+human asked for the opposite and the old decision is gone, leave it out. At most 5. Otherwise use [].
+
+Output one JSON object and nothing else. Write "reason", "human_intent" and intent "text" in the language the human uses:
+{{"decision": "allow" | "refuse" | "unsure", "reason": "one or two sentences, addressed to the agent and the human", "human_intent": "one sentence: what the human decided at these places", "intents": [{{"text": "one sentence", "anchors": [...]}}]}}
 
 ## Intent record
 
 {intent}
 
-## Places in {path} this edit would touch that the human changed (current content)
+## What this edit to {path} would change that the human decided
 
 {touched}
 
@@ -185,7 +304,9 @@ def parse_reply(text: str) -> Verdict:
                     except ValueError:
                         break
                     if isinstance(d, dict) and d.get("decision") in (ALLOW, REFUSE, UNSURE):
-                        return Verdict(d["decision"], str(d.get("reason") or ""), str(d.get("human_intent") or ""))
+                        its = d.get("intents")
+                        return Verdict(d["decision"], str(d.get("reason") or ""), str(d.get("human_intent") or ""),
+                                       tuple(its) if isinstance(its, list) else ())
                     break
         start = text.find("{", start + 1)
     return Verdict(UNSURE, "判断没有给出能读懂的结果")

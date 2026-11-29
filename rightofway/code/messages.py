@@ -97,25 +97,29 @@ def _hit_spans(hits: dict[str, dict]) -> str:
                     + [_point_text(p) for d in hits.values() for p in d["points"]]) or "删掉的地方"
 
 
-def intent_refusal_text(led, path: str, hits: dict[str, dict], tool: str, verdict) -> str:
+def intent_refusal_text(led, path: str, hits: dict[str, dict], tool: str, verdict, broken=()) -> str:
     unsure = verdict.decision != "refuse"
-    parts = [f"这次 {tool} 没有执行（整次拒绝，一行都没写）：它会改到人改过的地方，"
+    parts = [f"这次 {tool} 没有执行（整次拒绝，一行都没写）：它会改到人" + ("改过的地方，" if hits else "定下的东西，")
              + ("而且看不出它是否符合人的意图（拿不准的一律不放行）。" if unsure else "而且和人的意图不一致。")]
     if verdict.reason:
         parts.append(f"原因：{verdict.reason}")
     if verdict.human_intent:
         parts.append(f"人在这里的意图（推断）：{verdict.human_intent}")
-    parts.append("人改过的地方：")
-    for _m, d in sorted(hits.items()):
-        parts += region_lines(led, path, d)
+    if hits:
+        parts.append("人改过的地方：")
+        for _m, d in sorted(hits.items()):
+            parts += region_lines(led, path, d)
+    for e in broken:
+        parts.append(f"- 人定下的（仍然有效）：{e['text']}")
     parts.append("以人现在的内容为准，写进你之后的计划。换一种不违背它的改法，或者只改别的部分；"
                  "如果你认为人确实想要这次修改，先向人说明、问清楚，不要重复提交同样的修改。")
     return "\n".join(parts)
 
 
-def intent_allowed_text(path: str, done: dict, verdict, backup: Optional[str]) -> str:
-    spans = "、".join(_span(r) for r in done["units"]) or "你删掉的地方"
-    return (f"RightOfWay：AI 改了你改过的 {path} {spans}，判断和你的意图一致"
+def intent_allowed_text(path: str, done: dict, verdict, backup: Optional[str], broken=()) -> str:
+    spans = "、".join(_span(r) for r in done["units"]) or ("你删掉的地方" if done["points"] else "")
+    what = f"你改过的 {path} {spans}" if spans else f"{path} 里你定下的东西（" + "；".join(e["text"] for e in broken) + "）"
+    return (f"RightOfWay：AI 改了{what}，判断和你的意图一致"
             + (f"（{verdict.reason}）" if verdict.reason else "") + "。"
             + (f"你原来的版本在 {backup}。" if backup else ""))
 

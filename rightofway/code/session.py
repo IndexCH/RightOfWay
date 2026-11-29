@@ -54,6 +54,10 @@ def _edit(cur: Optional[bytes], old, new, replace_all: bool) -> Optional[bytes]:
     return out.encode("utf-8", "surrogateescape")
 
 
+def _text(data: Optional[bytes]) -> Optional[str]:
+    return None if data is None else data.decode("utf-8", "replace")
+
+
 class TextSession:
     def __init__(self, root: str, home: Optional[str] = None, judge: Optional[I.Judge] = None) -> None:
         """judge：意图判断（layers/intent.py）。有它，人改过的行不用人交还：AI 看过人的这一版之后，它的修改不违背
@@ -70,6 +74,10 @@ class TextSession:
         self.led.observe()                              # 上一次之后磁盘上的变化：人的
         for c in self.led.human_changes:                # 人的每次修改记进意图记录（改前改后）：推断意图的依据
             self.intent.add("edit", c["diff"], {"path": c["path"], "mark": c["mark"]})
+            now = _text(self.led.content(c["path"])) if c["path"] in self.led.files else None
+            stale = [e["id"] for e in self.intent.active(c["path"])     # 人自己又改了那里：旧的意图退出
+                     if not all(I.anchor_holds(a, now) for a in e["evidence"]["anchors"])]
+            self.intent.retire(stale, "人自己又改了这里", c["path"])
         self.led.human_changes.clear()
 
     # ------------------------------------------------------------------
@@ -144,29 +152,35 @@ class TextSession:
             else:
                 hits = {}                               # 例如 old_string 找不到：工具多半会自己报错；万一改了，事后核对
             alert = ""
-            if hits and self.judge is not None and self._askable(agent, hits):
-                # 碰到的都是人改过、AI 已经看过的：问意图判断，不用人交还
-                key = [sorted(hits), sha256(cur), sha256(new)]
+            askable = bool(hits) and self._askable(agent, hits)
+            # 这次修改会让哪些仍然有效的意图的锚点不再成立（那些行现在可能已经不在人名下了）
+            broken = self.intent.broken(path, _text(cur), _text(new)) if self.judge is not None and new is not None \
+                and (askable or not hits) else []
+            if self.judge is not None and (askable or broken):
+                # 碰到的都是人改过、AI 已经看过的，或者动到了有效的意图：问意图判断，不用人交还
+                key = [sorted(hits), sorted(e["id"] for e in broken), sha256(cur), sha256(new)]
                 if answer is None:
-                    return self._request(agent, path, hits, cur, new, intent.tool), key
+                    return self._request(agent, path, hits, broken, cur, new, intent.tool), key
                 verdict, asked = answer
                 if asked != key:
                     return Decision(False, f"这次 {intent.tool} 没有执行：判断期间 {path} 又变了。重新读一遍这个文件再试。")
                 marks = sorted(hits)
-                self.intent.infer(verdict.human_intent, marks, path)
+                if not verdict.allowed or not verdict.intents:
+                    self.intent.infer(verdict.human_intent, marks, path)
                 self.intent.add("decision", f"{name} 的 {intent.tool}（{path}）：{verdict.decision}。{verdict.reason}",
                                 {"path": path, "marks": marks, "agent": agent, "decision": verdict.decision})
                 if not verdict.allowed:
                     loops = LOOPS.count(led.agent(agent)["refusals"], hits, REPEAT)
-                    d = Decision(False, M.intent_refusal_text(led, path, hits, intent.tool, verdict))
+                    d = Decision(False, M.intent_refusal_text(led, path, hits, intent.tool, verdict, broken))
                     if loops:
                         d.alert = M.intent_loop_text(path, hits, loops, verdict)
                     led.log("refused", agent=agent, path=path, marks=marks, by="intent")
                     return d
                 backup = led._backup(path, cur, tid, "human") if cur is not None else None   # 人的版本先另存一份
                 done = led.core.hand_back_hits(path, hits, by="intent")
+                self.intent.keep(path, verdict.intents, _text(new), [e["id"] for e in broken], marks)
                 led.log("intent_allowed", agent=agent, path=path, marks=marks, backup=backup)
-                alert = M.intent_allowed_text(path, done, verdict, backup)
+                alert = M.intent_allowed_text(path, done, verdict, backup, broken)
                 hits = led.check(agent, path, new)      # 交还之后再核对一遍：应该什么都碰不到了
             if R.refuse_whole(hits, separable=False):   # 一次编辑里的几行互相关联（例如改名）：整次拒绝
                 loops = LOOPS.count(led.agent(agent)["refusals"], hits, REPEAT)
@@ -183,14 +197,21 @@ class TextSession:
         core = self.led.core
         return all(m != R.KEEP_LOCKED and core.held(m) and core.has_seen(agent, m) for m in hits)
 
-    def _request(self, agent: str, path: str, hits: dict[str, dict], cur: Optional[bytes], new: Optional[bytes],
-                 tool: str) -> dict:
-        """交给意图判断的材料：意图记录、碰到的人改过的地方现在的内容、人当时的修改、AI 想做的修改。"""
+    def _request(self, agent: str, path: str, hits: dict[str, dict], broken: list[dict], cur: Optional[bytes],
+                 new: Optional[bytes], tool: str) -> dict:
+        """交给意图判断的材料：意图记录、这次会动到的人定下的东西（人改过的行现在的内容、会被动到的有效意图）、
+        人当时的修改、AI 想做的修改。"""
         led = self.led
-        touched = "\n".join(ln for m, d in sorted(hits.items()) for ln in M.region_lines(led, path, d))
+        rows = [ln for m, d in sorted(hits.items()) for ln in M.region_lines(led, path, d)]
+        rows += [f"- 有效的意图 [{e['id']}]：{e['text']}（这次修改之后不再成立的锚点："
+                 + "；".join(I.anchor_text(a) for a in e["evidence"]["anchors"]
+                            if I.anchor_holds(a, _text(cur)) and not I.anchor_holds(a, _text(new))) + "）"
+                 for e in broken]
+        touched = "\n".join(rows)
         diffs = "\n\n".join(f"[{e['id']}]\n{e['text']}" for e in self.intent.edits_of(hits))
         return {"intent": I.render(self.intent.entries()), "path": path, "touched": touched, "human_diffs": diffs,
-                "tool": tool, "edit": text_diff(path, cur, new), "agent": agent, "marks": sorted(hits)}
+                "tool": tool, "edit": text_diff(path, cur, new), "agent": agent, "marks": sorted(hits),
+                "broken": [e["id"] for e in broken]}
 
     def end(self, agent: str, name: str, intent: Intent, failed: bool = False) -> Outcome:
         led = self.led

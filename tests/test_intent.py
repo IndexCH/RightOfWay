@@ -134,7 +134,7 @@ def test_a_change_of_direction_supersedes_the_earlier_inference(tmp_path):
     a = log.infer("价格系数改成 1.3", ["m1"], "app.py")
     assert log.infer("价格系数改成 1.3", ["m1"], "app.py") is None          # 一样的不重复记
     b = log.infer("价格改成按档位算", ["m1", "m2"], "app.py")
-    assert b["supersedes"] == a["id"] and len(log.entries()) == 2            # 旧的留着
+    assert b["supersedes"] == [a["id"]] and len(log.entries()) == 2          # 旧的留着
     md = open(log.md_path, encoding="utf-8").read()
     assert "已被后面的取代" in md and f"取代 {a['id']}" in md
 
@@ -180,3 +180,92 @@ def test_a_bom_coming_or_going_is_not_a_change_to_line_one(tmp_path):
     h.read("app.py")
     assert h.ledger().protected_regions() == {}
     assert h.write("app.py", APP.replace("x * 0.2", "x * 0.3"))[0] and h.asked == []   # AI 写回去时没带 BOM
+
+
+# ---------------------------------------------------------------------------
+# 锚点：放行之后，人定下的东西仍然受保护
+# ---------------------------------------------------------------------------
+FEE8 = {"text": "运费定在 8", "anchors": [{"kind": "value", "name": "total", "value": "8"}]}
+
+
+def test_anchors():
+    v = {"kind": "value", "name": "HANDLING_FEE", "value": "8"}
+    assert I.anchor_holds(v, "HANDLING_FEE = 8  # fee\n")
+    assert not I.anchor_holds(v, "HANDLING_FEE = 18\n") and not I.anchor_holds(v, "HANDLING_FEE = 8.5\n")
+    assert not I.anchor_holds(v, "OTHER = 8\n") and not I.anchor_holds(v, None)
+    near = {"kind": "value", "name": "price", "value": "1.3"}
+    assert I.anchor_holds(near, "def price(x):\n    return x * 1.3\n")           # 名字在上面几行以内
+    assert not I.anchor_holds(near, "MARKUP = 1.3\n" + "\n" * 20 + "def price(x):\n    return x * MARKUP\n")
+    s = {"kind": "symbol", "name": "price"}
+    assert I.anchor_holds(s, "def price(x): pass") and not I.anchor_holds(s, "def prices(x): pass")
+    assert I.clean_anchor({"kind": "value", "value": "8"}) and I.clean_anchor({"kind": "regex", "name": "x"}) is None
+
+
+def fee_scene(tmp_path):
+    """人把运费改成 8，AI 读过之后重写了那一行（放行，判断交回"运费定在 8"）。之后这一行记在 AI 名下。"""
+    h = H(tmp_path, lambda req: I.Verdict(I.ALLOW, "保留了 8", "运费 8", (FEE8,)))
+    h.human_replace("app.py", "price(x) + tax(x)", "price(x) + tax(x) + 8")
+    h.read("app.py")
+    assert h.edit("app.py", "    return price(x) + tax(x) + 8\n", "    return price(x) + tax(x) + 8  # fee\n")[0]
+    assert h.ledger().protected_regions() == {}                # 账本已经不保护这一行了
+    assert [e["text"] for e in I.IntentLog(h.ledger().dir).active("app.py")] == ["运费定在 8"]
+    h.asked.clear()
+    return h
+
+
+def test_after_an_allowed_rewrite_the_humans_value_is_still_protected(tmp_path):
+    h = fee_scene(tmp_path)
+    h.answer = I.REFUSE
+    ok, why, _ = h.edit("app.py", "tax(x) + 8  # fee", "tax(x) + 5  # fee", session="sess-b-0002")   # 另一个 AI
+    assert not ok and "运费定在 8" in why and "人定下的东西" in why
+    assert len(h.asked) == 1 and "运费定在 8" in h.asked[0]["touched"] and h.asked[0]["marks"] == []
+    assert "+ 8  # fee" in h.text("app.py")
+
+
+def test_edits_that_leave_the_anchors_alone_are_not_judged(tmp_path):
+    h = fee_scene(tmp_path)
+    assert h.edit("app.py", "x * 0.2", "x * 0.25")[0] and h.asked == []
+    assert h.edit("app.py", "+ 8  # fee", "+ 8  # flat fee")[0] and h.asked == []
+
+
+def test_a_restructure_that_keeps_the_value_moves_the_anchor(tmp_path):
+    h = fee_scene(tmp_path)
+    moved = {"text": "运费定在 8", "anchors": [{"kind": "value", "name": "FEE", "value": "8"}]}
+    h.answer = lambda req: I.Verdict(I.ALLOW, "值没变，只是提成常量", "运费 8", (moved,))
+    new = "FEE = 8\n" + "\n" * 14 + h.text("app.py").replace("+ 8  # fee", "+ FEE")
+    assert h.write("app.py", new)[0] and len(h.asked) == 1
+    log = I.IntentLog(h.ledger().dir)
+    live = log.active("app.py")
+    assert len(live) == 1 and live[0]["evidence"]["anchors"][0]["name"] == "FEE" and live[0]["supersedes"]
+    assert "判断和你的意图一致" in h.pre.out["systemMessage"] and "你定下的东西" in h.pre.out["systemMessage"]
+    h.answer = I.REFUSE
+    assert not h.edit("app.py", "FEE = 8", "FEE = 5")[0]
+
+
+def test_anchors_the_model_made_up_are_dropped(tmp_path):
+    h = H(tmp_path, lambda req: I.Verdict(I.ALLOW, "", "", ({"text": "x", "anchors": [
+        {"kind": "value", "name": "total", "value": "99"}, {"kind": "symbol", "name": "nowhere"}]},)))
+    human_raises_price(h)
+    h.read("app.py")
+    assert h.edit("app.py", "    return x * 1.3\n", "    return round(x * 1.3, 2)\n")[0]
+    assert I.IntentLog(h.ledger().dir).active() == []          # 改完的文件里不成立的锚点不算
+
+
+def test_the_human_asking_for_the_opposite_retires_the_intent(tmp_path):
+    h = fee_scene(tmp_path)
+    h.answer = lambda req: I.Verdict(I.ALLOW, "人明确要求改回 5", "运费 5", ())
+    h.prompt("把运费改回 5")
+    assert h.edit("app.py", "tax(x) + 8  # fee", "tax(x) + 5  # fee")[0]
+    log = I.IntentLog(h.ledger().dir)
+    assert log.active() == [] and log.entries()[-1]["source"] == "retired"
+    h.asked.clear()
+    assert h.edit("app.py", "+ 5  # fee", "+ 6  # fee")[0] and h.asked == []
+
+
+def test_the_human_changing_it_again_retires_the_old_intent(tmp_path):
+    h = fee_scene(tmp_path)
+    h.human_replace("app.py", "+ 8  # fee", "+ 9  # fee")
+    h.read("app.py")
+    log = I.IntentLog(h.ledger().dir)
+    assert log.active() == [] and "人自己又改了这里" in open(log.md_path, encoding="utf-8").read()
+    assert h.ledger().protected_regions() != {}                # 新的值在人名下的行里，由账本保护
