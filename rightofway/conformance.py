@@ -1,4 +1,4 @@
-"""一致性测试（spec/core.md 第 8 节）：给写适配的人用。照 Driver 的几个动作接上一个应用侧（和它的 AI 侧），
+"""一致性测试（docs/core.md）：给写适配的人用。照 Driver 的几个动作接上一个应用侧（和它的 AI 侧），
 跑一遍就知道有没有守住保证：
 
     python -m rightofway.conformance            对能跑的应用侧都跑一遍，打印能力报告（有 bpy 时也跑 Blender）
@@ -206,7 +206,7 @@ def run(make: Callable[[], Driver], only: Optional[list[str]] = None) -> dict:
 # 随机的差分测试：同一串随机操作，应用侧的结果和一个独立写的判断表模型比
 # ---------------------------------------------------------------------------
 class Oracle:
-    """判断表（spec/core.md 第 3 节）的独立模型，只用来对照：全局一个时钟，每次修改记下时间；AI 看过 = 它最后一次看
+    """判断表（docs/core.md）的独立模型，只用来对照：全局一个时钟，每次修改记下时间；AI 看过 = 它最后一次看
     在这次修改之后。reserve：被别的 AI 抢先而被拒的单元，留给被拒的那个，直到它下一次执行结束。"""
 
     def __init__(self, units, reserve: bool, see_after_run: bool) -> None:

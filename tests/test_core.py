@@ -1,4 +1,4 @@
-"""核心（rightofway/core，spec/core.md）：判断表、意图层的出口、按位置的容器、存盘，以及一致性测试。
+"""核心（rightofway/core，docs/core.md）：判断表、意图层的出口、按位置的容器、存盘，以及一致性测试。
 
 一致性测试（rightofway/conformance.py）：同一套和媒介无关的场景，在每个应用侧上跑，结果分三档；
 随机的差分测试：同一串随机操作，应用侧的结果和一个独立写的判断表模型比，每一步都查三条不变量。
@@ -15,7 +15,7 @@ from rightofway.core.store import AppendLog
 
 
 # ---------------------------------------------------------------------------
-# 判断表（spec/core.md 第 3 节）
+# 判断表（docs/core.md）
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize("last,agent,seen,want", [
     (R.Last(None), "a1", None, None),                                             # 没人改过（基线）

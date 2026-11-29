@@ -1,4 +1,4 @@
-"""代码这边给 AI 和给人的话（spec/design_code.md 3.6）。只从账本生成（P9）：哪些行、谁改的、为什么不能改由核心给
+"""代码这边给 AI 和给人的话（docs/code.md）。只从账本生成（P9）：哪些行、谁改的、为什么不能改由核心给
 （core.explain、core.positional），这里只写成"第 2 行"、带上现在的内容（行的文字由这一侧给）。"""
 from __future__ import annotations
 

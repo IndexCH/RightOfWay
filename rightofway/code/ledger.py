@@ -1,6 +1,6 @@
-"""文本文件这一侧（spec/design_code.md）：人和编程 Agent 同时改同一个目录里的文件时，看见谁改了哪几行、放回文件。
+"""文本文件这一侧（docs/code.md）：人和编程 Agent 同时改同一个目录里的文件时，看见谁改了哪几行、放回文件。
 
-规则都在核心里（rightofway/core，spec/core.md）：能不能改（判断表）、标记怎么跟着行走、墓碑、一次编辑或命令
+规则都在核心里（rightofway/core，docs/core.md）：能不能改（判断表）、标记怎么跟着行走、墓碑、一次编辑或命令
 结束后怎么结算、谁做的。这里只做文本文件这一侧的事（P9）：
 - 单元是行（lines.py：切行、新旧两份的对应关系）；容器是文件；
 - 看见变化：扫描磁盘和账本哪里不一样，人的 git 操作（HEAD 变了）；
@@ -37,7 +37,7 @@ MAX_TEXT = 2_000_000                       # 超过这个大小、或者二进�
 MAX_TRACK = 50_000_000                     # 超过这个大小的文件不管（例如大的贴图、模型）
 MAX_PLAIN = 20_000                         # 不是 git 仓库时最多管这么多个文件
 LOCKED = (".claude/settings.json", ".claude/settings.local.json")    # hooks 的配置：只有人能改（Agent 改了就改回）
-# 命令（Bash）执行超过这么多秒，这期间不是 git 带来的变化说不准是命令改的还是人改的（spec/design_code.md 3.4）
+# 命令（Bash）执行超过这么多秒，这期间不是 git 带来的变化说不准是命令改的还是人改的（docs/code.md）
 BASH_WINDOW = float(os.environ.get("RIGHTOFWAY_BASH_WINDOW", R.QUICK_WINDOW))
 EDIT_EXPIRE = 300.0                        # 编辑开始之后这么久还没结算的，照实际结果结算
 FORMAT = 3                                 # 账本格式（core.ledger 的状态，存成追加写的日志 core.store）；别的格式不读，从头开始

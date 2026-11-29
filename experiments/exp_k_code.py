@@ -1,4 +1,4 @@
-"""实验 K：人和 Claude Code 同时改同一份代码（spec/design_code.md 第 6 节）。
+"""实验 K：人和 Claude Code 同时改同一份代码（docs/code.md）。
 
 Agent 先读了代码；人接着在编辑器里改了 shop.py 的三处（存盘）：
   H1 把价格系数 1.1 改成 1.25；H2 删掉 discount 函数；H3 在末尾加了一个 shipping 函数。
@@ -142,7 +142,7 @@ def habit_two_agents(ai: FakeClaudeCode, b: FakeClaudeCode, notes: list) -> None
 
 
 # 跨文件改名是测量（不判通过与否）：它展示的是已知的局限——命令只能事后核对，碰到人的行的文件整个改回，别的文件照常，
-# 结果可能只生效了一半（spec/design_code.md 5.3）。对照组本来就不会出问题。
+# 结果可能只生效了一半（docs/code.md）。对照组本来就不会出问题。
 HABITS = [("精确修改", habit_precise, False), ("整份重写", habit_rewrite, False), ("丢弃改动（git checkout）", habit_checkout, False),
           ("跨文件改名（命令，测量）", habit_rename, False), ("两个 AI", habit_two_agents, True)]
 
