@@ -123,45 +123,50 @@ def _indent(text: str) -> str:
 # ---------------------------------------------------------------------------
 # 判断
 # ---------------------------------------------------------------------------
-PROMPT = """你是 RightOfWay 的意图判断。一个人和一个 AI 在同时改同一个项目，人的意图优先。
-AI 现在想做一次修改，它会改到人亲手改过的行（或者把人删掉的东西补回来）。AI 已经读过人改之后的版本。
-请判断：这次修改违不违背人的意图。
+PROMPT = """You are the intent judge of RightOfWay. A human and an AI agent are editing the same project at the same
+time, and the human's intent has priority.
+The agent now wants to make an edit that touches lines the human changed by hand (or restores something the human
+deleted). The agent has already read the human's latest version.
+Decide whether this edit goes against the human's intent.
 
-人的意图有两个来源，都列在下面的"意图记录"里：
-- 人说的：人发给 AI 的消息。这是事实。
-- 人改的：人亲手做的修改（改前改后的差异）。从中推断人想往哪个方向走。
-越新的越算数；人说的比推断的算数；人后来的行为可以推翻之前说的。
+The human's intent has two sources, both listed in the "Intent record" below:
+- Stated (labelled 人说的): messages the human sent to the agent. These are facts.
+- Edits (labelled 人改的): changes the human made by hand, shown as before/after diffs. Infer the direction the human
+  is heading from them. Entries labelled 推断 are earlier inferences (guesses); entries labelled 判断 are earlier verdicts.
+Newer entries outweigh older ones. What the human stated outweighs what was inferred. A later action by the human
+can override something the human said earlier.
 
-怎么判：
-- allow：这次修改保留、延续或者完成了人那次修改要达到的效果，或者人最近明确要求了这样改。
-- refuse：这次修改把人的修改改回去、抹掉，或者和人要走的方向相反。
-- unsure：看不出来。看不出来就选 unsure，不要猜。
+How to decide:
+- allow: the edit keeps, extends or completes what the human's change achieved, or the human recently and explicitly
+  asked for exactly this change.
+- refuse: the edit reverts or erases the human's change, or moves in the opposite direction.
+- unsure: you cannot tell. If you cannot tell, answer unsure. Do not guess.
 
-只输出一个 JSON 对象，不要输出别的：
-{{"decision": "allow" | "refuse" | "unsure", "reason": "一两句话，说给 AI 和人听", "human_intent": "一句话：你认为人在这几行上想要什么"}}
+Output one JSON object and nothing else. Write "reason" and "human_intent" in the language the human uses:
+{{"decision": "allow" | "refuse" | "unsure", "reason": "one or two sentences, addressed to the agent and the human", "human_intent": "one sentence: what you think the human wants on these lines"}}
 
-## 意图记录
+## Intent record
 
 {intent}
 
-## 文件 {path} 里，这次会碰到的人改过的地方（现在的内容）
+## Places in {path} this edit would touch that the human changed (current content)
 
 {touched}
 
-## 人在这些地方做的修改（改前改后）
+## The human's changes at these places (before / after)
 
 {human_diffs}
 
-## AI 想做的修改（{tool}）
+## The edit the agent wants to make ({tool})
 
 {edit}
 """
 
 
 def build_prompt(req: dict) -> str:
-    return PROMPT.format(intent=req.get("intent") or "（没有记录）", path=req.get("path", ""),
-                         touched=req.get("touched") or "（无）", human_diffs=req.get("human_diffs") or "（没有记下差异）",
-                         tool=req.get("tool", ""), edit=req.get("edit") or "（无）")
+    return PROMPT.format(intent=req.get("intent") or "(empty)", path=req.get("path", ""),
+                         touched=req.get("touched") or "(none)", human_diffs=req.get("human_diffs") or "(no diff recorded)",
+                         tool=req.get("tool", ""), edit=req.get("edit") or "(none)")
 
 
 def parse_reply(text: str) -> Verdict:
