@@ -1,4 +1,4 @@
-"""账本（spec/core.md 第 2 节）：核心里唯一存东西的地方。规则在 rules.py 里算，这里只记事实、问规则。
+"""账本（docs/core.md）：核心里唯一存东西的地方。规则在 rules.py 里算，这里只记事实、问规则。
 
 账本记的东西：
 - 标记（marks）：一次修改。{"author": 谁, "container": 哪个容器, "version": 容器的第几版, "released": 人交还时打的}。

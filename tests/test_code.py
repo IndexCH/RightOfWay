@@ -1,4 +1,4 @@
-"""代码接入（spec/design_code.md）：人在编辑器里改、Claude Code 同时改同一批文件。
+"""代码接入（docs/code.md）：人在编辑器里改、Claude Code 同时改同一批文件。
 
 这里不启动真的 Claude Code：Harness 按 Claude Code 的做法调用 hooks（工具执行前 PreToolUse、执行后 PostToolUse），
 中间自己执行工具（Edit 就是字符串替换，Bash 就是真的跑命令）。人的修改就是直接写文件（存盘）。

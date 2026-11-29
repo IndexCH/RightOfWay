@@ -1,4 +1,4 @@
-"""python -m rightofway.code <命令>（spec/design_code.md 第 4 节）
+"""python -m rightofway.code <命令>（docs/code.md）
 
   hook       Claude Code 调用的 hook：从标准输入读事件（JSON），输出决定（JSON）
   install    把 hooks 写进项目的 .claude/settings.local.json（只在本机生效，不提交；--shared 写进 settings.json）

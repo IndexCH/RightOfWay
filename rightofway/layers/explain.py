@@ -1,4 +1,4 @@
-"""说明（spec/core.md 第 6 节）：给 AI 和给人的话只从账本生成。这里产出结构化的事实，措辞由各媒介自己写
+"""说明（docs/core.md）：给 AI 和给人的话只从账本生成。这里产出结构化的事实，措辞由各媒介自己写
 （rightofway/code/messages.py）。按编号的容器（3D）那一半在 3d-pending 分支上。"""
 from __future__ import annotations
 

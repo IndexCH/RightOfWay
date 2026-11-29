@@ -1,4 +1,4 @@
-"""AI 这一侧：Claude Code 的 hooks（spec/design_code.md 第 3 节）。不改 Claude Code，只加配置：Claude Code 每次调用
+"""AI 这一侧：Claude Code 的 hooks（docs/code.md）。不改 Claude Code，只加配置：Claude Code 每次调用
 工具前后、人每次发消息、会话开始时，运行 `python -m rightofway.code hook`，从标准输入读事件（JSON），输出 JSON。
 
 这里只做 AI 这一侧的事（P9）：把事件翻成"AI 想做什么"（这次编辑、这条命令）和"做完了"，事先能算出结果的
