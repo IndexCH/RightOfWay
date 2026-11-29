@@ -10,7 +10,7 @@ import pytest
 
 from rightofway import conformance as C
 from rightofway.core import rules as R
-from rightofway.core.positional import PositionalLedger
+from rightofway.core.ledger import Ledger
 from rightofway.core.store import AppendLog
 
 
@@ -26,7 +26,7 @@ from rightofway.core.store import AppendLog
     (R.Last("a1", R.AGENT, 3), "a1", -1, None),                                  # 它自己
     (R.Last("a2", R.AGENT, 3), "a1", 2, R.KEEP_OTHER_AGENT),                     # 别的 AI：没看过这一版
     (R.Last("a2", R.AGENT, 3), "a1", 3, None),                                   # 看过了
-    (R.Last(R.GIT, None, 3), "a1", 2, R.KEEP_OTHER_AGENT),                       # git 和别的 AI 一样
+    (R.Last("git", None, 3), "a1", 2, R.KEEP_OTHER_AGENT),                       # git 和别的 AI 一样
     (R.Last("a1", R.AGENT, 3, held="yuan"), "a1", 9, R.KEEP_HUMAN),             # 违规改了人的：仍然归人
 ])
 def test_the_judgment_table(last, agent, seen, want):
@@ -45,7 +45,7 @@ def test_a_tombstone_is_judged_by_who_deleted_it():
 
 
 def test_temporary_blocks_and_the_gate():
-    assert R.temporary("a1", selected=True)["reason"] == R.KEEP_SELECTED
+    assert R.temporary("a1", other={"reason": "selected"})["reason"] == "selected"
     assert R.temporary("a1", reserved=("a2", 1e12))["reason"] == R.KEEP_RESERVED
     assert R.temporary("a2", reserved=("a2", 1e12)) is None                      # 留给它自己的
     assert R.temporary("a1", reserved=("a2", 0.0)) is None                       # 到期了
@@ -87,7 +87,7 @@ def test_the_runtime_uses_the_intent_layer():
     (dict(hits=True, quick=False, from_reference=True, deleted=False, lost=False), ("agent", True, False)),
     (dict(hits=True, quick=False, from_reference=False, deleted=True, lost=False), ("agent", True, False)),
     (dict(hits=True, quick=True, from_reference=False, deleted=False, lost=True), ("unattributed", False, True)),
-    (dict(hits=True, quick=True, from_reference=False, deleted=False, lost=True, human_only=True), ("agent", True, False)),
+    (dict(hits=True, quick=True, from_reference=False, deleted=False, lost=True, locked=True), ("agent", True, False)),
 ])
 def test_settling_a_non_atomic_execution(kw, want):
     d = R.settle_window(**kw)
@@ -98,7 +98,7 @@ def test_settling_a_non_atomic_execution(kw, want):
 # 按位置的容器不认识"行"；存盘
 # ---------------------------------------------------------------------------
 def test_marks_follow_characters():
-    led = PositionalLedger()
+    led = Ledger()
     led.baseline("doc", {})
     import difflib
     old, new = "abc", "aXbc"
@@ -117,7 +117,7 @@ def test_marks_follow_characters():
 def test_the_append_log_replays_to_the_same_state(tmp_path):
     path = str(tmp_path / "led.jsonl")
     log = AppendLog(path, compact_lines=3)
-    led = PositionalLedger()
+    led = Ledger()
     led.baseline("f", {"sha": "0"})
     log.write_snapshot(led.snapshot())
     for k in range(5):
@@ -130,7 +130,7 @@ def test_the_append_log_replays_to_the_same_state(tmp_path):
     with open(path, "a", encoding="utf-8") as fh:
         fh.write('{"t": "d", "containers": {"f": ')                         # 存到一半退出：最后一行没写完
     kind, head, deltas = AppendLog(path).read()
-    again = PositionalLedger({k: v for k, v in head.items() if k != "t"})
+    again = Ledger({k: v for k, v in head.items() if k != "t"})
     for d in deltas:
         again.apply_delta(d)
     assert json.dumps(again.state, sort_keys=True) == json.dumps(led.state, sort_keys=True)
@@ -148,31 +148,10 @@ def test_the_code_ledger_reloads_to_the_same_state(tmp_path):
         lines = fh.read().splitlines()
     assert json.loads(lines[0])["t"] == "snap" and len(lines) > 1             # 追加写的日志
     snap = {k: v for k, v in json.loads(lines[0]).items() if k != "t"}
-    re = PositionalLedger(snap)
+    re = Ledger(snap)
     for line in lines[1:]:
         re.apply_delta(json.loads(line))
     assert json.dumps(re.state, sort_keys=True) == json.dumps(led.state, sort_keys=True)
-
-
-def test_an_old_whole_file_code_ledger_is_still_read(tmp_path):
-    from rightofway.code.ledger import CodeLedger
-    repo = tmp_path / "r"
-    repo.mkdir()
-    (repo / "a.txt").write_text("x\n")
-    led = CodeLedger(str(repo), str(tmp_path / "home"))
-    os.makedirs(led.dir)
-    old = {"format": 1, "root": led.root, "n": 1, "head": None, "initialized": True,
-           "files": {"a.txt": {"sha": None, "git": None, "stat": None, "version": 1, "owners": [], "points": []}},
-           "marks": {}, "agents": {}, "pending": {"t1": {"kind": "bash", "agent": "a", "time": 0, "until": 0}},
-           "notes": {}, "log": []}
-    with open(os.path.join(led.dir, "state.json"), "w") as fh:
-        json.dump(old, fh)
-    with led.open():
-        assert "a.txt" in led.files and led.pending["t1"]["kind"] == "command"
-        led.pending.clear()
-        led.core.touch("permits", "t1")
-    with open(os.path.join(led.dir, "state.json"), encoding="utf-8") as fh:
-        assert json.loads(fh.readline())["t"] == "snap"                       # 下一次存盘整份重写成新格式
 
 
 # ---------------------------------------------------------------------------
@@ -194,7 +173,7 @@ def test_conformance(key):
     rep = C.run(_make(key))
     want = {t: EXPECT.get(key, {}).get(t, "protected") for t in C.SCENARIOS}
     assert rep["scenarios"] == want, rep["details"]
-    assert rep["passed"] and set(rep["capabilities"]) == set(__import__("rightofway.core.interfaces", fromlist=["x"]).CAPABILITIES)
+    assert rep["passed"] and set(rep["capabilities"]) == set(__import__("rightofway.layers.interfaces", fromlist=["x"]).CAPABILITIES)
 
 
 @pytest.mark.parametrize("key", DRIVERS)

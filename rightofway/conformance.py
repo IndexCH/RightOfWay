@@ -24,8 +24,8 @@ from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 from .core import rules as R
-from .core.interfaces import capability_report
-from .core.positional import PositionalLedger
+from .layers.interfaces import capability_report
+from .core.ledger import Ledger
 
 
 @dataclass
@@ -670,7 +670,7 @@ class CharDriver(Driver):
     def __init__(self) -> None:
         self.text = ""
         self.recorded = ""                        # 账本以为的样子（核心不存内容，内容由应用侧存）
-        self.led = PositionalLedger()
+        self.led = Ledger()
         self.bad: list[str] = []
 
     def _ops(self, old: str, new: str):

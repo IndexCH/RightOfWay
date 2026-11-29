@@ -6,7 +6,8 @@
 （rightofway/core，经由文本文件这一侧 ledger.py）；要对 AI 说的话由 messages.py 从账本写出来。
 
 - 会话开始（SessionStart）：告诉 Agent 规则，以及现在哪些行受保护。
-- 人发消息（UserPromptSubmit）：人在消息里写"交还 路径:行"就交还；告诉 Agent 它上次看之后别人改了什么（R22）。
+- 人发消息（UserPromptSubmit）：记进意图记录（人说的）；告诉 Agent 它上次看之后别人改了什么（R22）。
+  人不需要交还：人改过的行，Agent 读过之后的修改由意图判断决定放不放行（layers/intent.py）。消息里写"交还 路径:行"仍然有效，但不需要。
 - 编辑之前（PreToolUse：Edit、MultiEdit、Write、NotebookEdit）：先算出这次编辑之后文件的样子，碰到不能动的行，
   整次编辑拒绝（一行都不写），告诉它是哪几行、现在是什么内容。
 - 命令之前（PreToolUse：Bash）：命令会改什么事先不知道，只记下"开始了"（开许可单）。
@@ -21,7 +22,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Optional
 
-from ..core.interfaces import Intent, Outcome, Session
+from ..layers import intent as I
+from ..layers.interfaces import Intent, Outcome, Session
 from .ledger import CodeLedger, find_root
 from .messages import _span, changes_text, human_revert_text, human_unsure_text, loop_text, refusal_text, \
     revert_text, unsure_text, who   # noqa: F401  （旧的导入位置）
@@ -62,9 +64,11 @@ def intent_of(tool: str, ti: dict, tid: Optional[str]) -> Intent:
 def handle(payload: dict, home: Optional[str] = None, session: Optional[Session] = None) -> Result:
     """处理一次 hook 事件。返回退出码、要输出的 JSON、给 Claude Code 的标准错误。
     session：对面的应用侧（core.interfaces.Session）；默认是 cwd 所在项目的文本文件（code/session.py）。"""
+    if os.environ.get(I.INSIDE):
+        return Result()                              # 意图判断自己起的模型进程：它的事件不归 RightOfWay 管
     event = payload.get("hook_event_name") or ""
     cwd = payload.get("cwd") or os.getcwd()
-    s = session if session is not None else TextSession(find_root(cwd), home)
+    s = session if session is not None else TextSession(find_root(cwd), home, judge=I.default_judge())
     agent, name = agent_of(payload)
     if event == "SessionStart":
         lines = s.intro(agent, name)
@@ -72,20 +76,27 @@ def handle(payload: dict, home: Optional[str] = None, session: Optional[Session]
                                                  "additionalContext": "\n".join(lines)}}, texts=lines)
     if event == "UserPromptSubmit":
         # 交还只能来自人：子 Agent（Task 工具）收到的提示是主 Agent 写的，里面的"交还"不算
-        only, texts = s.prompt(agent, name, str(payload.get("prompt") or ""), human=not payload.get("agent_id"))
+        # 执行已批准的提议的 AI 进程（RIGHTOFWAY_TASK）收到的指令也不算人说的：批准已经记过了
+        only, texts = s.prompt(agent, name, str(payload.get("prompt") or ""),
+                               human=not payload.get("agent_id") and not os.environ.get("RIGHTOFWAY_TASK"))
         if only:
             return Result(0, {"decision": "block", "reason": "\n".join(texts)})
         if not texts:
             return Result()
         return Result(0, {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
                                                  "additionalContext": "\n\n".join(texts)}}, texts=texts)
+    if event in ("Stop", "SubagentStop", "SessionEnd"):
+        # 这一轮（或会话）结束：把它还开着的执行结算掉（过了执行前的 hook、却被权限拦下没执行的命令没有后续通知）
+        if hasattr(s, "finish"):
+            s.finish(agent, name, whole_session=event == "SessionEnd")
+        return Result()
     tool = str(payload.get("tool_name") or "")
     ti = payload.get("tool_input") or {}
     tid = str(payload["tool_use_id"]) if payload.get("tool_use_id") else None
     if event == "PreToolUse":
         d = s.begin(agent, name, intent_of(tool, ti, tid))
-        if d.allowed:
-            return Result()
+        if d.allowed:                                # 放行；意图判断替人放行了人改过的行时，告诉人一声
+            return Result(0, {"systemMessage": d.alert}) if d.alert else Result()
         res = _deny(d.message)
         if d.alert:
             res.out["systemMessage"] = d.alert

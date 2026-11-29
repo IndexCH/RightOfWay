@@ -1,4 +1,4 @@
-"""核心的数据模型（spec/core.md 第 2 节）：操作者、按编号的容器里的单元和它的标记（版本记录）、许可单、结算。
+"""对象账本的数据模型（spec/core.md 第 2 节）：操作者、按编号的容器里的单元和它的标记（版本记录）、许可单、结算。
 
 所有类都是普通的 dataclass，只用标准库。早期的操作模型（逐项提交的操作、步骤、能力元数据）不在这里，
 在 rightofway/model.py（它也把这里的类原样导出）。
@@ -9,11 +9,14 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Optional
 
-from .rules import KEEP_HUMAN, KEEP_LOCKED, KEEP_OTHER, KEEP_OTHER_AGENT, KEEP_RESERVED, KEEP_SELECTED  # noqa: F401
+from ..core.rules import KEEP_HUMAN, KEEP_LOCKED, KEEP_OTHER_AGENT, KEEP_RESERVED  # noqa: F401
+
+KEEP_SELECTED = "selected"            # 人正选中着（"选中就算在改"选项）
+KEEP_OTHER = "other"
 
 __all__ = ["ActorKind", "Actor", "AuthorityKind", "Authority", "HumanTouched", "Occupancy", "VersionRecord",
            "ObjectState", "Event", "KEEP_HUMAN", "KEEP_SELECTED", "KEEP_OTHER_AGENT", "KEEP_RESERVED", "KEEP_OTHER",
-           "KEEP_LOCKED", "group_of", "face_of", "Permit", "Settlement"]
+           "KEEP_LOCKED", "group_of", "face_of", "Permit", "Settlement", "opaque_blocked"]
 
 
 # ---------------------------------------------------------------------------
@@ -205,3 +208,17 @@ class Settlement:
     holds: list[str] = field(default_factory=list)             # 拦下的补回：人删掉、还没交还的对象（应用对象编号）
     loops: dict[str, int] = field(default_factory=dict)        # 反复改改不动的单元 → 最近几次执行里被保持了几次
     loop_alert: list[str] = field(default_factory=list)        # 这次新进入循环、已提醒人的单元
+
+
+def opaque_blocked(kept: dict, *, around: bool, restore_deleted: bool, destructive: bool,
+                   no_delete: bool, keep_alive: Optional[dict] = None) -> Optional[dict]:
+    """一次不知道会改哪些单元的工具调用，执行前按对象预检查（design_v0.5.md 12.8 第 1 步）：
+    整个对象都要保持的，不执行；应用侧事后恢复不了的（不能包在快照和恢复之间，或者恢复不了删除而这个调用可能删除），不执行。
+    kept：这个对象要保持的面 {面或 "*": 原因}。返回不执行的原因，None 表示可以执行。"""
+    if "*" in kept:
+        return kept["*"]
+    if kept and not around:
+        return next(iter(kept.values()))
+    if destructive and no_delete and not restore_deleted:
+        return next(iter(kept.values()), None) or (keep_alive or None)
+    return None

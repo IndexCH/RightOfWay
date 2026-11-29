@@ -20,6 +20,9 @@ def split_lines(data: Optional[bytes]) -> list[bytes]:
     return data.splitlines(keepends=True) if data else []
 
 
+BOM = b"\xef\xbb\xbf"
+
+
 def _key(line: bytes) -> bytes:
     return line.rstrip(b"\r\n")
 
@@ -33,6 +36,9 @@ def diff(old: list[bytes], new: list[bytes]) -> list[Opcode]:
     """旧行到新行的对应关系，和 SequenceMatcher.get_opcodes 一样的五元组（坐标是行号，从 0 开始，左闭右开）。
     先去掉相同的开头和结尾（多数修改只动中间几行，大文件也快），中间部分再交给 difflib。"""
     a, b = [_key(x) for x in old], [_key(x) for x in new]
+    for keys in (a, b):                    # 文件开头的 BOM 不算内容：只差一个 BOM 的第一行算没变
+        if keys and keys[0].startswith(BOM):
+            keys[0] = keys[0][len(BOM):]
     lo = 0
     while lo < len(a) and lo < len(b) and a[lo] == b[lo]:
         lo += 1

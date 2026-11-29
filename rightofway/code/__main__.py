@@ -6,6 +6,7 @@
   status     现在哪些行受保护
   release    交还：release 路径[:起[-止]] ... 或 release all
   reset      清空这个项目的账本（RightOfWay 不再记得以前谁改了什么）
+  watch      持续监视：人停手之后判断要不要主动提出任务，人批准了才执行（--idle 秒数，默认 10）
 """
 from __future__ import annotations
 
@@ -26,6 +27,9 @@ EVENTS = {
     "PreToolUse": ("Edit|MultiEdit|Write|NotebookEdit|Bash", 60, True),
     "PostToolUse": ("Edit|MultiEdit|Write|NotebookEdit|Bash|Read", 60, False),
     "PostToolUseFailure": ("Edit|MultiEdit|Write|NotebookEdit|Bash", 60, False),
+    "Stop": (None, 30, False),
+    "SubagentStop": (None, 30, False),
+    "SessionEnd": (None, 30, False),
 }
 
 
@@ -182,6 +186,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     r = sub.add_parser("release")
     r.add_argument("spec", nargs="+")
     r.add_argument("--project", default=".")
+    w = sub.add_parser("watch")
+    w.add_argument("--project", default=".")
+    w.add_argument("--idle", type=float, default=10.0)
     x = sub.add_parser("reset")
     x.add_argument("--project", default=".")
     x.add_argument("--yes", action="store_true")
@@ -197,6 +204,10 @@ def main(argv: Optional[list[str]] = None) -> int:
         print(status(args.project))
     elif args.cmd == "release":
         print(release(args.project, args.spec))
+    elif args.cmd == "watch":
+        from ..layers import intent as I
+        from .watch import Watcher
+        Watcher(find_root(args.project), idle=args.idle, judge=I.default_judge()).run()
     elif args.cmd == "reset":
         if not args.yes:
             print("会清空这个项目的账本（谁改了哪些行）。确定的话加 --yes。")

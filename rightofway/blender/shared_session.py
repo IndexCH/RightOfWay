@@ -31,12 +31,14 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from ..core import rules as R
-from ..core.identity import strip_suffix
+from ..layers import lost as LOST
+from ..layers.identity import strip_suffix
+from ..layers.model import opaque_blocked
 from ..model import (KEEP_HUMAN, KEEP_OTHER, KEEP_OTHER_AGENT, KEEP_RESERVED, KEEP_SELECTED, ActorKind,
                      CapabilityMeta, Operation, OpStatus, Target)
 from ..runtime import POLICY_CANDIDATE, Runtime
 from .changes import Values, describe_changes
-from ..core import explain as X
+from ..layers import explain as X
 from ..core.store import AppendLog
 from . import messages as MSG
 from .records import (ASPECT, DELETED, OBJECT, Diff, Records, diff_records, display, label, split_unit, units)
@@ -53,9 +55,7 @@ R_RESERVED = KEEP_RESERVED      # 别的 AI 刚被拒、正在重试，暂时留
 R_OTHER = KEEP_OTHER
 R_REVERTED = "reverted"         # 不在许可单里、但应用把它改回去了（接入代码多恢复了）
 # 来源说不准的变化（design_v0.5.md 14.2、14.3），记在 external:<来源> 名下，和人的修改一样保护
-SOURCES = {"external:unattributed": "结果没收到的那次执行前后", "external:offline": "RightOfWay 没运行期间",
-           "external:reopened": "应用重新打开时",
-           "external:missed": "增量观察漏掉、全量核对时才发现的"}      # design_v0.5.md 第 16 节
+SOURCES = MSG.SOURCES
 
 
 @dataclass
@@ -741,7 +741,7 @@ class SharedSession:
             if cid not in self.view:
                 continue
             kept = {split_unit(u)[1] or "*": k for u, k in permit.keep.items() if split_unit(u)[0] == cid}
-            why = R.opaque_blocked(kept, around=bool(caps.get("around")), restore_deleted=bool(caps.get("restore_deleted")),
+            why = opaque_blocked(kept, around=bool(caps.get("around")), restore_deleted=bool(caps.get("restore_deleted")),
                                    destructive=destructive, no_delete=cid in permit.no_delete,
                                    keep_alive=permit.keep_alive.get(cid))
             if why is not None:
@@ -1093,7 +1093,7 @@ class SharedSession:
         head = "你之前有一次执行的结果没收到（" + str(d.get("reason") or "") + "），现在查清了："
         journal = self.capabilities.get("journal") or 0
         if not journal:                                # 怎么查清由核心定（rules.resolve_lost）
-            dec = R.resolve_lost(journal=0, status=None, same_boot=False, seen=False, has_token=False,
+            dec = LOST.resolve_lost(journal=0, status=None, same_boot=False, seen=False, has_token=False,
                                  app_restarted=False)
             return self._unattributed(pid, d, permit, self._list_all(), dec.why)
         q = self.bridge.call("result", self._args(permit_id=pid))
@@ -1101,7 +1101,7 @@ class SharedSession:
         status = (entry or {}).get("status")
         same_boot = boot is not None and boot == d.get("boot")
         token = d.get("token") or (entry or {}).get("token")
-        dec = R.resolve_lost(journal=journal, status=status, same_boot=same_boot, seen=bool(q.get("seen")),
+        dec = LOST.resolve_lost(journal=journal, status=status, same_boot=same_boot, seen=bool(q.get("seen")),
                              has_token=bool(token), app_restarted=boot is not None and not same_boot)
         if dec.action == "settle":
             rep = self._complete(permit, self._prep_from(d), entry["result"], d["label"], d["protect"], agent, d["plan"])
@@ -1117,7 +1117,7 @@ class SharedSession:
                 res = self.bridge.call("finish_agent", self._args(token=token, error="结果没收到之后补做的收尾"))
             except Exception:                          # noqa: BLE001
                 e2 = self.bridge.call("result", self._args(permit_id=pid)).get("entry") or {}
-                d2 = R.resolve_failed_finish(e2.get("status"))
+                d2 = LOST.resolve_failed_finish(e2.get("status"))
                 if d2.action == "unattributed":
                     return self._unattributed(pid, d, permit, self._list_all(), d2.why, boot, executed=True)
                 if d2.action == "wait":
@@ -1184,7 +1184,7 @@ class SharedSession:
 
     def _suspect(self, d: dict, recs: Records) -> list[str]:
         """许可单里要保持的部分（以及不许删的祖先），现在和发出前不一样的对象（14.8，rules.suspects）。"""
-        return R.suspects(d.get("plan") or {}, d.get("keep_alive") or (), self._doubt_view(d), recs)
+        return LOST.suspects(d.get("plan") or {}, d.get("keep_alive") or (), self._doubt_view(d), recs)
 
     def _offers(self, rep: AgentReport, permit) -> list[str]:
         """给人的提醒和按钮（哪些要提醒由核心定：core.explain.offers，每件事只提醒一次）：拦下了补回人删掉的对象 →
@@ -1327,14 +1327,12 @@ class SharedSession:
 
     def _load(self, path: str) -> bool:
         """接着存下的账本用。必须是同一个文档（接入代码报的 document）、同样的粒度，否则不用（返回 False）。
-        认两种：追加写的日志（format 2，core.store）；整份重写的旧账本（format 1，读进来之后下一次落盘整份重写成 format 2）。"""
+        只认追加写的日志（format 2，core.store）。"""
         log = AppendLog(path, self.COMPACT_LINES, self.COMPACT_BYTES)
         got = log.read()
         if got is None:
             return False
-        kind, head, deltas = got
-        if kind == "whole":
-            return isinstance(head, dict) and head.get("format") == 1 and self._load_v1(head)
+        _kind, head, deltas = got
         ss = head.get("ss") or {}
         doc = self.capabilities.get("document")
         if (head.get("format") != 2 or doc is None or ss.get("document") != doc
@@ -1383,36 +1381,6 @@ class SharedSession:
             av.old_values.update({c: dict(v) for c, v in (x.get("old_values") or {}).items()})
         if d.get("ss"):
             self._apply_small(d["ss"])
-
-    def _load_v1(self, st: dict) -> bool:
-        """旧账本（format 1，整份重写）：照旧读进来，没人改过的单元也都建了记录（下一次落盘整份重写成 format 2）。"""
-        doc = self.capabilities.get("document")
-        if (doc is None or st.get("document") != doc
-                or st.get("granularity") != self.granularity or st.get("scene") != self.scene):
-            return False
-        app = dict(self.rt.app)
-        self.rt.load_state(st["runtime"])
-        self.rt.app = app
-        self._view, self.values = dict(st["view"]), {c: dict(v) for c, v in st["values"].items()}
-        self.selected = set(st["selected"])
-        self.agent_views = {}
-        for a, v in st["agent_views"].items():           # 那时存的是整份：只留和现在不一样的
-            av = self.agent_views[a] = AgentView(time=v["time"])
-            recs, vals = v["recs"], v["values"]
-            for c in set(recs) | set(self._view):
-                if recs.get(c) != self._view.get(c):
-                    av.old[c] = recs.get(c)
-                    av.old_values[c] = dict(vals.get(c) or {})
-        self.agent_names.update(st["agent_names"])
-        self.human_deleted, self.aliases = st["human_deleted"], st["aliases"]
-        self.labels, self._n_op, self._n_step = st["labels"], st["n_op"], st["n_step"]
-        self._doubts, self._tokens, self._notes = st["doubts"], st["tokens"], st["notes"]
-        self._alerted = {tuple(x) for x in st["alerted"]}
-        if self.sparse:
-            self._use_baseline(self._view)
-        self._finish_load()
-        self._log = None                                 # 下一次落盘整份重写
-        return True
 
     def _finish_load(self) -> None:
         for actor, kind in ((self.human, ActorKind.HUMAN), (BASELINE_ACTOR, ActorKind.AGENT)):

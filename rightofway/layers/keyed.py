@@ -1,6 +1,7 @@
-"""按编号的容器（spec/core.md 第 2.1 节）：3D 的面，以后的 Excel 单元格。单元按编号查，墓碑落在编号上。
+"""带内容和版本历史的对象账本（3D 用；不在核心里）。单元按编号查，编号写成"对象#面"，墓碑落在编号上。
 
-这是核心里唯一做决定的地方之一（另一个是按位置的容器，positional.py；两者的判断都用 rules.judge）：
+它比核心的账本（core/ledger.py）多记了内容，所以带着稀疏基线、选中、祖先、认回这些只有对象才有的东西；
+"能不能改"仍然只问 core/rules.py。它还没有迁到核心的账本上（见 spec/core.md）。这里做的事：
 开许可单（admit）、执行后按实际状态核对和记账（settle）、许可单的生命周期（spec/core.md 第 5 节）、
 人的修改和交还、来源不明的变化、违规后暂停、反复改改不动的提醒、认回同一个对象的核对（identity.py）、账本落盘。
 
@@ -19,11 +20,12 @@ import uuid
 from dataclasses import asdict
 from typing import Any, Callable, Iterable, Optional
 
-from . import loops as LOOPS
-from . import rules as R
+from ..core import loops as LOOPS
+from ..core import rules as R
 from .identity import suffix_pattern
 from .identity import verify as verify_identity
-from .model import (KEEP_HUMAN, KEEP_OTHER, KEEP_OTHER_AGENT, Actor, ActorKind,
+from ..core.invariants import is_deleted as _is_deleted
+from .model import (KEEP_HUMAN, KEEP_OTHER, KEEP_OTHER_AGENT, KEEP_SELECTED, Actor, ActorKind,
                     Authority, AuthorityKind, Event, HumanTouched, ObjectState, Occupancy, Permit, Settlement,
                     VersionRecord, group_of)
 
@@ -424,7 +426,7 @@ class KeyedLedger:
 
     def _temporary(self, agent_id: str, oid: str, obj: Optional[ObjectState] = None) -> Optional[dict]:
         occupied = obj.occupancy.holder if obj is not None and obj.occupancy is not None else None
-        return R.temporary(agent_id, selected=self._selected_by(oid) is not None,
+        return R.temporary(agent_id, other={"reason": KEEP_SELECTED} if self._selected_by(oid) is not None else None,
                            reserved=self.reservations.get(oid), occupied=occupied)
 
     def verdict(self, agent_id: str, oid: str, obj: Optional[ObjectState] = None,
@@ -1078,7 +1080,6 @@ class KeyedLedger:
         self.permits = {pid: _permit_from(self, d) for pid, d in state["permits"].items()}
         self.in_doubt = dict(state["in_doubt"])
         self.reservations = {}
-        self.ops = {}
         self._mark_saved()
         self._emit("ledger/loaded", objects=len(self.objects), openPermits=sorted(self.permits))
 
@@ -1099,11 +1100,6 @@ class _Pinned:
 
     def get(self, uid: str, default: Any = None) -> Any:
         return self.base if uid == self.uid else default
-
-
-def _is_deleted(content: Any) -> bool:
-    """接入层用 {"deleted": True, ...} 记录"对象已被删除"。"""
-    return isinstance(content, dict) and content.get("deleted") is True
 
 
 _IDENTITY_KEYS = ("name", "type", "parent", "kind", "display")

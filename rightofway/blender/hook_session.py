@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from typing import Any, Optional
 
-from ..core.interfaces import Decision, Intent, Outcome
+from ..layers.interfaces import Decision, Intent, Outcome
 from .shared_session import SharedSession
 
 _RELEASE = re.compile(r"^\s*(?:交还|rightofway\s+release)[ \t:：]+(.+?)\s*$", re.IGNORECASE | re.MULTILINE)

@@ -8,14 +8,16 @@ from __future__ import annotations
 import json
 from typing import Iterable, Optional
 
-from . import rules as R
-from .positional import PositionalLedger, ranges
+from ..core import rules as R
+from ..core.ledger import Ledger
+from ..core.positional import ranges
+from .model import KEEP_SELECTED, face_of, group_of
 
 
 # ---------------------------------------------------------------------------
 # 按位置的容器
 # ---------------------------------------------------------------------------
-def hit_items(led: PositionalLedger, hits: dict[str, dict]) -> list[dict]:
+def hit_items(led: Ledger, hits: dict[str, dict]) -> list[dict]:
     """一次修改碰到的不能改的部分，按位置排好：[{"mark", "reason": locked|human|unattributed|stale, "author",
     "positions": [位置...], "units": [(起, 止)], "points": [墓碑...]}]。"""
     out = []
@@ -25,25 +27,11 @@ def hit_items(led: PositionalLedger, hits: dict[str, dict]) -> list[dict]:
     return out
 
 
-def handback_span(items: Iterable[dict]) -> Optional[tuple[int, int]]:
-    """要人交还的范围（从 1 开始、两端都含）：碰到的人的、来源不明的单元的最小、最大位置。没有就是 None。"""
-    rs = [r for it in items if it["reason"] in ("human", "unattributed", "locked") for r in it["units"]]
-    if not rs:
-        return None
-    return min(r[0] for r in rs), max(r[1] for r in rs)
-
-
-def author_category(author: Optional[str]) -> str:
-    """说明里怎么称呼作者：baseline | human | external | git | agent（措辞由媒介定）。"""
-    return R.category(author)
-
-
 # ---------------------------------------------------------------------------
 # 按编号的容器（单元编号写成"对象编号#面"）
 # ---------------------------------------------------------------------------
 def split(uid: str) -> tuple[str, Optional[str]]:
-    g, _, face = uid.partition("#")
-    return g, face or None
+    return group_of(uid), face_of(uid)
 
 
 def conflicts(skipped: list[dict], commands: list[dict], before: dict, raw: dict, after: dict,
@@ -66,7 +54,7 @@ def conflicts(skipped: list[dict], commands: list[dict], before: dict, raw: dict
         wanted = raw_values.get(cid, {}).get(face) if face and cid in raw else None
         if s_.get("precheck") and face:
             wanted = asked.get(((before.get(cid) or {}).get("name"), face))
-        if s_["reason"] in (R.KEEP_HUMAN, R.KEEP_SELECTED):
+        if s_["reason"] in (R.KEEP_HUMAN, KEEP_SELECTED):
             owner = "human"
         elif s_.get("by"):
             owner = f"agent:{s_['by']}"

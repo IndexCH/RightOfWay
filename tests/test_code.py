@@ -430,7 +430,8 @@ def test_install_merges_and_is_idempotent(tmp_path):
     pre = st["hooks"]["PreToolUse"]
     assert len(pre) == 2 and pre[0]["hooks"][0]["command"] == "echo hi"
     assert pre[1]["matcher"] == "Edit|MultiEdit|Write|NotebookEdit|Bash" and pre[1]["hooks"][0]["onFailure"] == "block"
-    assert set(st["hooks"]) == {"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure"}
+    assert set(st["hooks"]) == {"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
+                                "Stop", "SubagentStop", "SessionEnd"}
     uninstall(str(proj))
     st = json.loads(open(path).read())
     assert st["hooks"] == {"PreToolUse": [other["hooks"]["PreToolUse"][0]]}
@@ -454,7 +455,7 @@ def test_the_hook_command_end_to_end(tmp_path):
 def test_an_internal_error_blocks_edits_instead_of_letting_them_through(tmp_path):
     h = Harness(tmp_path)
     with open(os.path.join(h.ledger().dir, "state.json"), "w") as fh:
-        fh.write('{"format": 1, "root": ' + json.dumps(os.path.realpath(h.repo)) + ', "files": 5}')   # 坏掉的账本
+        fh.write('{"t": "snap", "format": 3, "root": ' + json.dumps(os.path.realpath(h.repo)) + ', "containers": 5}\n')   # 坏掉的账本
     payload = {"hook_event_name": "PreToolUse", "session_id": "s", "cwd": h.repo, "tool_name": "Write",
                "tool_use_id": "t", "tool_input": {"file_path": h.path("app.py"), "content": "x\n"}}
     out = subprocess.run([sys.executable, "-m", "rightofway.code", "hook"], input=json.dumps(payload).encode(),
@@ -522,7 +523,7 @@ def test_post_events_without_a_tool_use_id_still_settle(h):
     h.hook("PostToolUse", tool_name="Edit", tool_input=ti)
     led = h.ledger()
     assert not led.pending and not led.protected_regions()                   # 不是人的
-    last = [e for e in led.state["log"] if e["kind"] == "change" and e["path"] == "app.py"][-1]
+    last = [e for e in led.state["log"] if e["kind"] == "change" and e["container"] == "app.py"][-1]
     assert last["author"] == "claude:sess-a-0"
 
 
