@@ -17,7 +17,8 @@
 
 意图记录（IntentLog）：只追加的 JSONL，一行一条；另外生成一份 Markdown 给模型和人看。每条：
   source      stated（人说的：发给 AI 的消息）| edit（看到的人的修改：改前改后的差异）|
-              inferred（从人的修改推断的）| decision（一次判断的结果）
+              inferred（从人的修改推断的）| decision（一次判断的结果）| retired（一批意图退出）|
+              proposal（主动提出的任务）| approved / rejected（人对提议的回答）
   text        一句话；evidence：证据（消息原文、账本里的标记、文件和行）；confidence：high | medium | low
   supersedes  它取代了哪几条（意图转向：旧的不删）
   有效的意图：带锚点（evidence.anchors）、没被取代的 inferred
@@ -199,7 +200,8 @@ def superseded(entries: list[dict]) -> set:
 def render(entries: list[dict], limit: int = 40) -> str:
     """给模型和人看的样子：先是现在有效的意图（带锚点），再是最近的若干条记录，被取代的标出来。"""
     gone = superseded(entries)
-    names = {"stated": "人说的", "edit": "人改的", "inferred": "推断", "decision": "判断", "retired": "退出"}
+    names = {"stated": "人说的", "edit": "人改的", "inferred": "推断", "decision": "判断", "retired": "退出",
+             "proposal": "提议", "approved": "批准", "rejected": "拒绝"}
     lines = ["# 现在有效的意图", ""]
     live = [e for e in entries if e["source"] == "inferred" and e["evidence"].get("anchors") and e["id"] not in gone]
     for e in live:

@@ -71,7 +71,12 @@ class TextSession:
 
     def _enter(self, agent: str, name: str) -> None:
         self.led.agent(agent, name)
-        self.led.observe()                              # 上一次之后磁盘上的变化：人的
+        self._absorb()
+
+    def _absorb(self) -> list[dict]:
+        """看一眼磁盘：上一次之后的变化是人的。返回这次看到的人的修改 [{"path", "mark", "diff"}]。"""
+        self.led.observe()
+        seen = list(self.led.human_changes)
         for c in self.led.human_changes:                # 人的每次修改记进意图记录（改前改后）：推断意图的依据
             self.intent.add("edit", c["diff"], {"path": c["path"], "mark": c["mark"]})
             now = _text(self.led.content(c["path"])) if c["path"] in self.led.files else None
@@ -79,6 +84,12 @@ class TextSession:
                      if not all(I.anchor_holds(a, now) for a in e["evidence"]["anchors"])]
             self.intent.retire(stale, "人自己又改了这里", c["path"])
         self.led.human_changes.clear()
+        return seen
+
+    def observe_human(self) -> list[dict]:
+        """没有 AI 在动手时也看一眼（持续监视用）：记下人的修改，交回这次新看到的。"""
+        with self.led.open():
+            return self._absorb()
 
     # ------------------------------------------------------------------
     def intro(self, agent: str, name: str) -> list[str]:

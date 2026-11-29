@@ -76,7 +76,9 @@ def handle(payload: dict, home: Optional[str] = None, session: Optional[Session]
                                                  "additionalContext": "\n".join(lines)}}, texts=lines)
     if event == "UserPromptSubmit":
         # 交还只能来自人：子 Agent（Task 工具）收到的提示是主 Agent 写的，里面的"交还"不算
-        only, texts = s.prompt(agent, name, str(payload.get("prompt") or ""), human=not payload.get("agent_id"))
+        # 执行已批准的提议的 AI 进程（RIGHTOFWAY_TASK）收到的指令也不算人说的：批准已经记过了
+        only, texts = s.prompt(agent, name, str(payload.get("prompt") or ""),
+                               human=not payload.get("agent_id") and not os.environ.get("RIGHTOFWAY_TASK"))
         if only:
             return Result(0, {"decision": "block", "reason": "\n".join(texts)})
         if not texts:
