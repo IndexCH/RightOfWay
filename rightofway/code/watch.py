@@ -106,10 +106,10 @@ class Watcher:
             return "skipped"
         e = log.add("proposal", p.text, {"paths": paths, "reason": p.reason}, "medium")
         self.out(f"\n提议：{p.title}\n  为什么：{p.reason}")
-        if len(p.options) == 1:
-            self.out(f"  会做什么：{p.task}")
+        if len(p.options) == 1:                       # 给人看一句话的说明；完整的指令在意图记录里
+            self.out(f"  会做什么：{p.options[0].get('summary') or p.task}")
         for k, o in enumerate(p.options if len(p.options) > 1 else (), 1):
-            self.out(f"  ({k}) {o['label']}：{o['task']}")
+            self.out(f"  ({k}) {o['label']}：{o.get('summary') or o['task']}")
         pick = self.ask(p)
         if pick is None or not 0 <= pick < len(p.options):
             log.add("rejected", p.title, {"proposal": e["id"]})

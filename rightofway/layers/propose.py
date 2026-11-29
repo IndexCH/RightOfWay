@@ -48,6 +48,9 @@ PROMPT = """You are the proactive side of RightOfWay. A human is editing this pr
 Look at what they changed and decide whether to OFFER help that an AI agent could carry out for them.
 You may read and search files in the current directory to understand the project. Do not modify anything.
 
+The agent that carries out an approved offer can only read and edit files. It cannot run commands, tests or
+scripts, so never put "run ..." steps in a task.
+
 An offer is only an offer: the human can ignore it at no cost, and nothing runs unless they approve. So do not hold
 back merely because the human might still be working. Hold back when there is nothing useful to offer.
 
@@ -76,8 +79,8 @@ Do NOT offer when:
 The intent record below lists, oldest first: 人说的 = what the human told an agent; 人改的 = edits the human made by
 hand; 推断 = inferred intents; 判断 = earlier verdicts; 提议 / 批准 / 拒绝 = earlier offers and the human's answers.
 
-Output one JSON object and nothing else. Write "title", "reason", "label" and "task" in the language the human uses:
-{{"propose": true | false, "title": "one line the human reads: what is going on and what you offer", "reason": "one or two sentences: why this follows from the human's change, or why you are not offering", "options": [{{"label": "a few words naming this direction", "task": "complete instructions for the agent that will do it: what to change, where, and what to leave alone"}}]}}
+Output one JSON object and nothing else. Write "title", "reason", "label", "summary" and "task" in the language the human uses:
+{{"propose": true | false, "title": "one line the human reads: what is going on and what you offer", "reason": "one or two sentences: why this follows from the human's change, or why you are not offering", "options": [{{"label": "a few words naming this direction", "summary": "one sentence for the human: what would change", "task": "complete instructions for the agent that will do it: what to change, where, and what to leave alone"}}]}}
 
 ## Intent record
 
@@ -110,7 +113,8 @@ def parse_reply(text: str) -> Proposal:
                         break
                     if isinstance(d, dict) and isinstance(d.get("propose"), bool):
                         title = str(d.get("title") or "").strip()
-                        opts = [{"label": str(o.get("label") or "").strip(), "task": str(o.get("task") or "").strip()}
+                        opts = [{"label": str(o.get("label") or "").strip(), "task": str(o.get("task") or "").strip(),
+                                 "summary": str(o.get("summary") or "").strip()}
                                 for o in d.get("options") or () if isinstance(o, dict)]
                         if d.get("task"):
                             opts.insert(0, {"label": "", "task": str(d["task"]).strip()})
