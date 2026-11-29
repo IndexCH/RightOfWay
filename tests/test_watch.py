@@ -1,4 +1,5 @@
 """持续监视和主动提议（code/watch.py、layers/propose.py）。提议、批准、执行在这里都是假的；真的模型没有在测试里跑。"""
+import json
 import sys
 
 from rightofway.code.watch import Watcher, command_executor, syntax_ok
@@ -8,7 +9,7 @@ from tests.test_code import Harness
 
 
 class W:
-    def __init__(self, tmp_path, proposal=None, answer=True):
+    def __init__(self, tmp_path, proposal=None, answer=0):
         self.h = Harness(tmp_path)
         self.now, self.asked, self.ran, self.said = 1000.0, [], [], []
         self.proposal = proposal or P.Proposal(True, "把剩下 2 处 price 改成 unit_price", "rename price -> unit_price", "人改了名")
@@ -72,7 +73,7 @@ def test_not_enough_intent_means_no_offer(tmp_path):
 
 
 def test_a_rejection_is_recorded_and_shown_to_the_next_round(tmp_path):
-    w = W(tmp_path, answer=False)
+    w = W(tmp_path, answer=None)
     rename(w)
     w.tick(1)
     assert w.tick(11) == "rejected" and w.ran == []
@@ -101,6 +102,9 @@ def test_parse_reply_and_syntax_check():
     p = P.parse_reply('ok {"propose": true, "title": "t", "task": "do", "reason": "r"}')
     assert p.propose and p.task == "do"
     assert not P.parse_reply('{"propose": true, "title": "t", "task": ""}').propose      # 没有任务：不提
+    many = P.parse_reply(json.dumps({"propose": True, "title": "t", "reason": "r", "options": [
+        {"label": "a", "task": "A"}, {"label": "b", "task": "B"}, {"label": "c", "task": "C"}, {"label": "d", "task": "D"}]}))
+    assert many.propose and [o["task"] for o in many.options] == ["A", "B", "C"] and "(2) b：B" in many.text
     assert not P.parse_reply("nothing").propose
     assert syntax_ok("a.py", b"x = 1\n") and not syntax_ok("a.py", b"def f(:\n") and syntax_ok("a.js", b"function(")
     assert "Read,Glob,Grep" in P.DEFAULT_CMD and "{intent}" in P.PROMPT
@@ -117,3 +121,15 @@ def test_the_command_proposer_and_executor(tmp_path):
     script.write_text(f"import sys, os\nopen({str(out)!r}, 'w').write(sys.stdin.read() + os.environ['RIGHTOFWAY_TASK'])\n")
     assert command_executor(str(tmp_path), f'"{sys.executable}" "{script}"')("do it") == 0
     assert out.read_text() == "do it1"
+
+
+def test_the_human_picks_one_of_several_directions(tmp_path):
+    two = P.Proposal(True, "unit_price 返回了字符串，total 会报错", "", "看不出要哪种",
+                     ({"label": "保持数字", "task": "KEEP NUMBER"}, {"label": "total 也返回字符串", "task": "MAKE STRING"}))
+    w = W(tmp_path, two, answer=1)
+    rename(w)
+    w.tick(1)
+    assert w.tick(11) == "executed" and w.ran == ["MAKE STRING"]
+    said = "\n".join(w.said)
+    assert "(1) 保持数字" in said and "(2) total 也返回字符串" in said
+    assert w.log()[-1] == ("approved", "unit_price 返回了字符串，total 会报错（选了：total 也返回字符串）")

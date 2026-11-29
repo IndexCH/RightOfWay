@@ -5,7 +5,7 @@
 - 人停手了、文件还没写完（Python 文件语法不通）：这一轮跳过，等下一次停手；
 - 人只是离开了（上次判断之后没有新修改）：什么都不做，不花钱；
 - 判断说意图不充足：跳过；
-- 判断提出了任务：显示出来，人回答 y 才执行（默认 `claude -p --permission-mode acceptEdits`，在项目里运行，
+- 判断提出了任务（一个方向，或者拿不准时几个方向让人选）：显示出来，人回答 y / 选一个才执行（默认 `claude -p --permission-mode acceptEdits`，在项目里运行，
   照样受 RightOfWay 的 hooks 约束）。批准和拒绝都记进意图记录。
 
 看到的"人的修改"只是存了盘的内容（和 hooks 一样）。"""
@@ -48,17 +48,21 @@ def command_executor(root: str, command: Optional[str] = None) -> Callable[[str]
     return run
 
 
-def ask_in_terminal(p: P.Proposal) -> bool:
+def ask_in_terminal(p: P.Proposal) -> Optional[int]:
+    """人选哪一个方向：返回 options 的下标；不做返回 None。"""
     try:
-        return input("要执行吗？[y/N] ").strip().lower() in ("y", "yes", "是")
+        if len(p.options) <= 1:
+            return 0 if input("要执行吗？[y/N] ").strip().lower() in ("y", "yes", "是") else None
+        got = input(f"选哪一个？输入 1-{len(p.options)}，直接回车是都不做：").strip()
     except EOFError:
-        return False
+        return None
+    return int(got) - 1 if got.isdigit() and 1 <= int(got) <= len(p.options) else None
 
 
 class Watcher:
     def __init__(self, root: str, home: Optional[str] = None, idle: float = 10.0,
                  proposer: Optional[P.Proposer] = None, executor: Optional[Callable[[str], int]] = None,
-                 ask: Callable[[P.Proposal], bool] = ask_in_terminal, out: Callable[[str], None] = print,
+                 ask: Callable[[P.Proposal], Optional[int]] = ask_in_terminal, out: Callable[[str], None] = print,
                  clock: Callable[[], float] = time.time, judge: Optional[I.Judge] = None) -> None:
         self.session = TextSession(root, home, judge=judge)
         self.root = self.session.led.root
@@ -101,14 +105,21 @@ class Watcher:
             self.out("  这次不提：" + (p.reason or "意图还不充足"))
             return "skipped"
         e = log.add("proposal", p.text, {"paths": paths, "reason": p.reason}, "medium")
-        self.out(f"\n提议：{p.title}\n  为什么：{p.reason}\n  会做什么：{p.task}")
-        if not self.ask(p):
+        self.out(f"\n提议：{p.title}\n  为什么：{p.reason}")
+        if len(p.options) == 1:
+            self.out(f"  会做什么：{p.task}")
+        for k, o in enumerate(p.options if len(p.options) > 1 else (), 1):
+            self.out(f"  ({k}) {o['label']}：{o['task']}")
+        pick = self.ask(p)
+        if pick is None or not 0 <= pick < len(p.options):
             log.add("rejected", p.title, {"proposal": e["id"]})
             self.out("  好，不做。以后不再提这个。")
             return "rejected"
-        log.add("approved", p.title, {"proposal": e["id"], "task": p.task})
+        chosen = p.options[pick]
+        log.add("approved", p.title + (f"（选了：{chosen['label']}）" if chosen["label"] else ""),
+                {"proposal": e["id"], "task": chosen["task"]})
         self.out("  开始执行……\n")
-        code = self.executor(p.task)
+        code = self.executor(chosen["task"])
         self.out(f"\n  执行结束（退出码 {code}）。")
         self._fresh()                      # 执行期间 hooks 已经把 AI 的修改记好了；这里把账对齐
         self.burst.clear()
