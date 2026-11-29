@@ -133,3 +133,21 @@ def test_the_human_picks_one_of_several_directions(tmp_path):
     said = "\n".join(w.said)
     assert "(1) 保持数字" in said and "(2) total 也返回字符串" in said
     assert w.log()[-1] == ("approved", "unit_price 返回了字符串，total 会报错（选了：total 也返回字符串）")
+
+
+def test_a_command_that_passed_the_hook_but_never_ran_does_not_blind_the_watcher(tmp_path):
+    w = W(tmp_path)
+    h = w.h
+    # 执行者想跑一条命令：过了执行前的 hook，随后被 Claude Code 的权限拦下，没有"执行后"的通知
+    h.hook("PreToolUse", tool_name="Bash", tool_input={"command": "python app.py"}, tool_use_id="t-denied")
+    rename(w)
+    assert w.tick(1) is None and "有一条 AI 的命令正在执行" in "".join(w.said)     # 这时候看不到，但说了为什么
+    h.hook("Stop")                                                # 它这一轮结束了：结算掉
+    assert h.ledger().pending == {}
+    h.human_replace("app.py", "x * 0.2", "x * 0.25")
+    assert w.tick(1) == "changed" and w.tick(11) == "executed"
+
+
+def test_install_registers_the_stop_events(tmp_path):
+    from rightofway.code.__main__ import EVENTS
+    assert {"Stop", "SubagentStop", "SessionEnd"} <= set(EVENTS)

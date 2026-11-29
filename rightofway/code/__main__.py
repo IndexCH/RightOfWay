@@ -27,6 +27,9 @@ EVENTS = {
     "PreToolUse": ("Edit|MultiEdit|Write|NotebookEdit|Bash", 60, True),
     "PostToolUse": ("Edit|MultiEdit|Write|NotebookEdit|Bash|Read", 60, False),
     "PostToolUseFailure": ("Edit|MultiEdit|Write|NotebookEdit|Bash", 60, False),
+    "Stop": (None, 30, False),
+    "SubagentStop": (None, 30, False),
+    "SessionEnd": (None, 30, False),
 }
 
 

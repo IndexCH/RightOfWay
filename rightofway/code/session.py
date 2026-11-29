@@ -255,6 +255,22 @@ class TextSession:
                         out.alerts.append(human_unsure_text(led, rep))
             return out
 
+    def finish(self, agent: str, name: str, whole_session: bool = False) -> int:
+        """这个 AI 这一轮结束了（或者会话结束了）：它名下还开着的执行不可能还在跑，按实际状态结算掉。
+        例如一条命令过了执行前的 hook、随后被权限拦下没有执行：没有"执行后"的通知，不结算的话，
+        账本会一直以为有命令在跑，这期间人的修改都看不到。whole_session：连同它的子 AI。返回结算了几个。"""
+        led = self.led
+        with led.open():
+            mine = [t for t, op in sorted(led.pending.items())
+                    if op.get("agent") == agent or (whole_session and str(op.get("agent", "")).startswith(agent + "/"))]
+            for tid in mine:
+                if led.pending[tid].get("kind") == "command":
+                    led.settle_bash(tid)
+                else:
+                    led.settle_edit(tid)
+            self._absorb()
+            return len(mine)
+
     def look(self, agent: str, name: str, target: Optional[str]) -> list[str]:
         led = self.led
         with led.open():

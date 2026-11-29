@@ -103,6 +103,7 @@ class CodeLedger:
                               head_ratio=2.0)
         self._git: Optional[bool] = None
         self.human_changes: list[dict] = []          # 这次看到的人的修改（改前改后的差异）：意图层取走
+        self.deferred = False
 
     # ------------------------------------------------------------------
     # 打开、存盘
@@ -443,6 +444,7 @@ class CodeLedger:
         先不记（说不准是谁的），等那条命令结算。人提交（commit）之后，提交进去的行交还（变成基线）。"""
         self._expire()
         running, busy = self._open_scope()
+        self.deferred = running                      # 有 AI 的命令在执行：这次没看
         if running:
             return []
         changes = self.scan(skip=frozenset(busy))

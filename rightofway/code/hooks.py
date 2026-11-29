@@ -85,6 +85,11 @@ def handle(payload: dict, home: Optional[str] = None, session: Optional[Session]
             return Result()
         return Result(0, {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
                                                  "additionalContext": "\n\n".join(texts)}}, texts=texts)
+    if event in ("Stop", "SubagentStop", "SessionEnd"):
+        # 这一轮（或会话）结束：把它还开着的执行结算掉（过了执行前的 hook、却被权限拦下没执行的命令没有后续通知）
+        if hasattr(s, "finish"):
+            s.finish(agent, name, whole_session=event == "SessionEnd")
+        return Result()
     tool = str(payload.get("tool_name") or "")
     ti = payload.get("tool_input") or {}
     tid = str(payload["tool_use_id"]) if payload.get("tool_use_id") else None

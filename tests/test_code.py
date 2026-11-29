@@ -430,7 +430,8 @@ def test_install_merges_and_is_idempotent(tmp_path):
     pre = st["hooks"]["PreToolUse"]
     assert len(pre) == 2 and pre[0]["hooks"][0]["command"] == "echo hi"
     assert pre[1]["matcher"] == "Edit|MultiEdit|Write|NotebookEdit|Bash" and pre[1]["hooks"][0]["onFailure"] == "block"
-    assert set(st["hooks"]) == {"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure"}
+    assert set(st["hooks"]) == {"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
+                                "Stop", "SubagentStop", "SessionEnd"}
     uninstall(str(proj))
     st = json.loads(open(path).read())
     assert st["hooks"] == {"PreToolUse": [other["hooks"]["PreToolUse"][0]]}

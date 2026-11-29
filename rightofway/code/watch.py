@@ -71,6 +71,7 @@ class Watcher:
         self.executor = executor or command_executor(self.root)
         self.burst: list[dict] = []        # 上次判断之后人的修改
         self.last = 0.0                    # 最近一次看到人的修改（或者上次跳过）的时刻
+        self.note = ""                     # 上一次说过的状态（同一件事只说一次）
         self.session.observe_human()       # 启动时磁盘上已有的差异不算这一阵的
         self.cursor = len(self.session.intent.entries())
 
@@ -85,6 +86,7 @@ class Watcher:
         """看一眼。返回这一次做了什么：None（没事）| changed | unfinished | skipped | rejected | executed。"""
         now = self.clock()
         fresh = self._fresh()
+        self._say("有一条 AI 的命令正在执行，这期间的修改先不看（它结束后再看）。" if self.session.led.deferred else "")
         if fresh:
             self.burst += fresh
             self.last = now
@@ -95,6 +97,7 @@ class Watcher:
         paths = sorted({c["path"] for c in self.burst})
         if not all(syntax_ok(p, led.read_disk(p)) for p in paths):
             self.last = now                # 还没写完：这一轮跳过，过一个停手的时间再看
+            self._say(f"{'、'.join(paths)} 的语法还不通，等你写完再看。")
             return "unfinished"
         burst, self.burst = self.burst, []
         log = self.session.intent
@@ -124,6 +127,11 @@ class Watcher:
         self._fresh()                      # 执行期间 hooks 已经把 AI 的修改记好了；这里把账对齐
         self.burst.clear()
         return "executed"
+
+    def _say(self, text: str) -> None:
+        if text and text != self.note:
+            self.out(f"[{time.strftime('%H:%M:%S')}] {text}")
+        self.note = text
 
     def run(self, poll: float = 1.0) -> None:
         self.out(f"RightOfWay 正在监视 {self.root}（停手 {self.idle:.0f} 秒后判断一次；Ctrl+C 退出）")
