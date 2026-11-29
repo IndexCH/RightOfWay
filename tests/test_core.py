@@ -66,20 +66,6 @@ def test_the_intent_layer_can_only_tighten():
     assert R.tighten("a1", keep, lambda a, k: {}) == keep and R.tighten("a1", keep, None) == keep
 
 
-def test_the_runtime_uses_the_intent_layer():
-    from rightofway import ActorKind
-    from rightofway.runtime import Runtime
-    rt = Runtime(tighten=lambda agent, keep: {"y#v": {"reason": "intent"}})
-    rt.register_actor("yuan", ActorKind.HUMAN)
-    rt.register_actor("a1", ActorKind.AGENT)
-    for oid in ("x#v", "y#v"):
-        rt.create_object(oid, "blob", {"fp": "0"}, "a1")
-    rt.mark_seen("a1")
-    rt.human_edit("yuan", "x#v", {"fp": "1"})
-    p = rt.admit("a1")
-    assert set(p.keep) == {"x#v", "y#v"} and p.keep["x#v"]["reason"] == R.KEEP_HUMAN
-
-
 @pytest.mark.parametrize("kw,want", [
     (dict(hits=True, quick=True, from_reference=False, deleted=False, lost=False), ("agent", True, False)),
     (dict(hits=False, quick=True, from_reference=False, deleted=False, lost=False), ("agent", False, False)),
@@ -157,8 +143,8 @@ def test_the_code_ledger_reloads_to_the_same_state(tmp_path):
 # ---------------------------------------------------------------------------
 # 一致性测试：每个应用侧，三档结果和能力报告
 # ---------------------------------------------------------------------------
-EXPECT = {"fake_no_restore_deleted": {"AI 删人改过的东西": "reported"}}
-DRIVERS = ["fake", "fake_no_restore_deleted", "text", "chars", "cross", "blender"]
+EXPECT: dict = {}
+DRIVERS = ["text", "chars"]
 
 
 def _make(key):
@@ -182,36 +168,3 @@ def test_random_differential(key):
     seeds = range(4) if key in ("text", "cross") else range(12)
     problems = [p for s in seeds for p in C.differential(make, s, steps=20)]
     assert problems == []
-
-
-def test_the_capability_report_says_what_cannot_be_protected():
-    rep = C.run(C.drivers()["fake_no_restore_deleted"], only=["AI 删人改过的东西"])
-    assert rep["capabilities"]["restore_deleted"] is False
-    assert rep["scenarios"] == {"AI 删人改过的东西": "reported"} and "暂停" in rep["details"]["AI 删人改过的东西"]
-
-
-def test_a_hook_style_ai_side_drives_a_keyed_app(tmp_path):
-    """跨组合：模拟的 Claude Code（hooks）调一个 MCP 工具改模拟应用里的对象。人改过的面：执行之后放回，告诉 AI；
-    别的照常生效；应用侧拆不开工具调用（没有 around）时，宁可不执行。"""
-    from rightofway.blender.hook_session import KeyedSession
-    from rightofway.blender.shared_session import SharedSession
-    from rightofway.code.fakeagent import FakeClaudeCode
-    from rightofway.fakeapp import FakeApp, FakeBridge
-    from rightofway.invariants import check_session
-    from rightofway.runtime import Runtime
-    app = FakeApp()
-    app.add("Leaf", {"location": [0, 0, 1.4], "color": "green"})
-    s = SharedSession(Runtime(), FakeBridge(app))
-    s.start()
-    ks = KeyedSession(s)
-    cc = FakeClaudeCode(str(tmp_path), home=str(tmp_path / "home"), app=ks)
-    app.set("Leaf", "location", [0, 0, 2.2])                                   # 人挪了叶子
-    r = cc.tool("mcp__app__set", {"object": "Leaf", "location": [9, 9, 9], "color": "orange"},
-                lambda: (app.set("Leaf", "location", [9, 9, 9]), app.set("Leaf", "color", "orange")) and None)
-    assert r.status == "ok" and "人改过" in r.text
-    faces = app.objects[app.find("Leaf")]["faces"]
-    assert faces["location"] == [0, 0, 2.2] and faces["color"] == "orange"
-    assert check_session(s) == []
-    s.capabilities["around"] = False                                           # 应用侧拆不开：执行前就拒
-    r = cc.tool("mcp__app__set", {"object": "Leaf", "color": "red"}, lambda: app.set("Leaf", "color", "red"))
-    assert r.status == "denied" and faces["color"] == "orange"

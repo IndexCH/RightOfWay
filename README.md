@@ -1,5 +1,14 @@
 # RightOfWay
 
+> **What is on `main` (2026-11-29).** `main` holds the parts that have been re-verified after the core was rewritten:
+> the minimal core (`rightofway/core`), the code path for Claude Code (`rightofway/code`: hooks and the `watch` process),
+> and the intent layer (`rightofway/layers`: the human never hands anything back; an intent judge decides whether an
+> agent's edit goes against what the human decided, and a watcher offers follow-up tasks). See `spec/core.md`.
+>
+> **Blender, Unity, the MCP proxy and the early per-operation model live on the branch `3d-pending`.** They have not
+> been re-run since the core rewrite. Everything below that describes them refers to that branch, not to `main`.
+
+
 **Human edits always win — enforced by a runtime, not by prompting.**
 
 RightOfWay is a protocol and reference runtime for humans and AI agents editing the same things at the same time: a Blender scene, a Unity scene, the code in a repository. The runtime sits between the agent and the application. When the agent's work collides with what a person just did, the person's edit is kept, the agent's conflicting change is rolled back, and the agent is told exactly what happened.
