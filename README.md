@@ -7,7 +7,7 @@ RightOfWay sits between an AI coding agent and your files. You keep working in y
 - **Defense.** An agent may not undo or contradict what you decided. Its edits are checked before they are written.
 - **Offense.** When you pause, it may offer to finish what you started. Nothing runs unless you approve.
 
-It works with [Claude Code](https://code.claude.com) through hooks. Status: research preview.
+It works with [Claude Code](https://code.claude.com) through hooks and, on a separate branch, with applications driven through MCP (Blender so far). Status: research preview.
 
 [中文说明](README.zh-CN.md)
 
@@ -54,6 +54,25 @@ A decision stays protected after its lines change hands: the judge attaches chec
 
 Details of both: [docs/intent.md](docs/intent.md).
 
+### In an application
+
+Through MCP, an agent changes an application by sending it scripts, and nothing on that path checks whether the scene still looks the way the agent last saw it. On the branch [`3d-pending`](https://github.com/IndexCH/RightOfWay/tree/3d-pending), RightOfWay runs in front of the application's MCP server (Blender so far) and settles conflicts by one rule: **the most recent human instruction wins**, where an instruction is a prompt or an edit you made by hand. An agent's write is as old as the prompt it is carrying out. So an edit you make while the agent is working cannot be overwritten in that task, even by a script the agent had already written; an edit you made before your prompt can be changed when the prompt asks for it, and you are told.
+
+Details: [docs/latest_instruction.md](https://github.com/IndexCH/RightOfWay/blob/3d-pending/docs/latest_instruction.md) on that branch.
+
+## Evidence
+
+Controlled runs with a real model (Claude Sonnet) and a script playing the human; the same task with and without RightOfWay. A cell is "your edit survived / runs".
+
+| Situation | Without | With |
+|---|---|---|
+| Code (Flask): the task gives the agent a reason to undo your edit | 5/36 | 36/36 |
+| Blender: you edited while no agent was running | 0/12 | 12/12 |
+| Blender: you edit right before the agent's write runs | 0/12 | 12/12 |
+| Blender: tasks that should go through still do | 12/12 | 12/12 |
+
+The scale is small: a few scenarios, one model, a scripted human. A prompt can do part of this (a static rule matches the first row; a prompt that makes the agent compare before writing gets 10/12 in the third). The full tables, what did not work, and the limits are in [docs/experiments.md](docs/experiments.md).
+
 ## Quick start
 
 Requires Python 3.10+ and Claude Code, logged in.
@@ -74,13 +93,14 @@ Turn on auto-save in your editor, since only saved changes are visible. Commands
 - [docs/core.md](docs/core.md): the rules, the ledger, the invariants
 - [docs/code.md](docs/code.md): the Claude Code integration and its commands
 - [docs/intent.md](docs/intent.md): defense and offense in detail, what has been verified, known limits
+- [docs/experiments.md](docs/experiments.md): the experiments with a real model, in code and in Blender
 - [docs/research](docs/research): related work
 
 ## Status
 
-A research preview by one author. The rules and the plumbing are covered by automated tests (`python -m pytest`). The model-driven parts have been exercised by hand on a small project and have no accuracy numbers yet.
+A research preview by one author. The rules and the plumbing are covered by automated tests (`python -m pytest`). The model-driven parts have been measured in small controlled experiments ([docs/experiments.md](docs/experiments.md)).
 
-Support for Blender and Unity, where the project started, is on the branch [`3d-pending`](https://github.com/IndexCH/RightOfWay/tree/3d-pending) until it is re-verified against the current core.
+Support for applications is on the branch [`3d-pending`](https://github.com/IndexCH/RightOfWay/tree/3d-pending). The Blender path there is verified with Blender 5.3 and the official Blender MCP add-on; it has not been moved onto the core on `main` yet, and the Unity path has not been re-tested.
 
 ## License
 
