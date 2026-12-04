@@ -1,8 +1,12 @@
 """方式一、方式二里不依赖 Blender 的部分：比较记录、推断基准、规划合并、和插件通信。
 这些测试在任何 Python 上都能跑。"""
+import base64
 import json
 import socket
+import sys
 import threading
+import types
+import zlib
 
 import pytest
 
@@ -215,7 +219,7 @@ def _fake_addon(reply: dict, split: bool = False):
 def test_socket_bridge_roundtrip():
     out = MARK_BEGIN + json.dumps({"records": {}}) + MARK_END
     port, got = _fake_addon({"status": "success", "result": {"executed": True, "result": out}}, split=True)
-    res = SocketBridge(port=port, timeout=5).call("poll", {})
+    res = SocketBridge(port=port, timeout=5, protocol="community").call("poll", {})
     assert res == {"records": {}}
     assert got["request"]["type"] == "execute_code"
     assert "_rightofway_out(poll(" in got["request"]["params"]["code"]
@@ -224,7 +228,128 @@ def test_socket_bridge_roundtrip():
 def test_socket_bridge_error_status():
     port, _ = _fake_addon({"status": "error", "message": "boom"})
     with pytest.raises(BridgeError, match="boom"):
-        SocketBridge(port=port, timeout=5).call("poll", {})
+        SocketBridge(port=port, timeout=5, protocol="community").call("poll", {})
+
+
+def _fake_lab_addon(reply):
+    """官方插件（Blender Lab）的样子：一次连接一条请求，请求和回复都以 \\0 结尾；探测的那一句照官方的规矩回答。"""
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(5)
+    port = srv.getsockname()[1]
+    got = []
+
+    def serve():
+        while True:
+            try:
+                conn, _ = srv.accept()
+            except OSError:
+                return
+            buf = b""
+            while b"\0" not in buf:
+                chunk = conn.recv(65536)
+                if not chunk:
+                    break
+                buf += chunk
+            req = json.loads(buf.partition(b"\0")[0])
+            got.append(req)
+            out = {"status": "ok", "result": {"rightofway_probe": 1}} if "rightofway_probe" in req["code"] else reply
+            conn.sendall((json.dumps(out) + "\0").encode())
+            conn.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    return port, got
+
+
+def test_socket_bridge_lab_roundtrip_is_detected():
+    out = MARK_BEGIN + json.dumps({"records": {}}) + MARK_END
+    port, got = _fake_lab_addon({"status": "ok", "result": {}, "stdout": out})
+    br = SocketBridge(port=port, timeout=5)
+    assert br.call("poll", {}) == {"records": {}}
+    assert br.protocol == "lab"
+    req = got[-1]
+    assert req["type"] == "execute" and req["strict_json"] is False
+    # 接入代码在它自己的命名空间里执行，外面留一个空的 result（官方插件要求执行完后 result 是 dict）
+    assert req["code"].startswith("exec(compile(") and req["code"].rstrip().endswith("result = {}")
+    # 全文太大，压缩后发；解开来是原来那次调用
+    data = req["code"].split("b64decode('", 1)[1].split("')", 1)[0]
+    assert "_rightofway_out(poll(" in zlib.decompress(base64.b64decode(data)).decode("utf-8")
+    assert all(len(json.dumps(r)) < 160_000 for r in got)        # 官方插件带界面时一条请求收不下更多
+
+
+def _run_lab_pieces(pieces, monkeypatch):
+    """照官方插件的做法执行：每一段在一个新的命名空间里，执行完后那里的 result 必须是 dict。"""
+    fake_bpy = types.SimpleNamespace(app=types.SimpleNamespace(driver_namespace={}))
+    monkeypatch.setitem(sys.modules, "bpy", fake_bpy)
+    for piece in pieces:
+        ns = {"result": {}}
+        exec(piece, ns)
+        assert isinstance(ns["result"], dict)
+    return fake_bpy
+
+
+@pytest.mark.parametrize("size, pieces_expected", [(100, 1), (50_000, 2), (400_000, None)])
+def test_lab_pieces_fit_the_addon_and_run_the_same_code(size, pieces_expected, monkeypatch):
+    """官方插件带界面时每个 tick 只读 4096 字节，40 个 tick 没收完就断开：每一段请求都要远小于 160 KB。
+    大的代码压缩后发，压缩后还大的分几段；不管怎么发，执行的是同一段代码，而且它叫 result 的名字不漏到外面。"""
+    import random
+    rnd = random.Random(size)
+    blob = "".join(rnd.choice("0123456789abcdef") for _ in range(size))      # 不好压缩的内容
+    code = f"import sys\nsys.modules['bpy'].seen = len({blob!r})\nresult = 'not a dict'\n"
+    pieces = SocketBridge(protocol="lab")._lab_pieces(code)
+    if pieces_expected is not None:
+        assert len(pieces) == pieces_expected
+    else:
+        assert len(pieces) > 3                                               # 开头、几段内容、最后执行
+    for piece in pieces:
+        request = json.dumps({"type": "execute", "code": piece, "strict_json": False}) + "\0"
+        assert len(request.encode("utf-8")) < 100_000
+    fake_bpy = _run_lab_pieces(pieces, monkeypatch)
+    assert fake_bpy.seen == size
+    assert fake_bpy.app.driver_namespace == {}                               # 分段的内容用完就清掉
+
+
+def test_socket_bridge_lab_error_status():
+    port, _ = _fake_lab_addon({"status": "error", "message": "boom"})
+    with pytest.raises(BridgeError, match="boom"):
+        SocketBridge(port=port, timeout=5, protocol="lab").call("poll", {})
+
+
+def test_socket_bridge_auto_falls_back_to_community():
+    """社区插件读不懂官方格式的探测（多了一个 \\0），不回答：等不到就按社区的格式来。"""
+    out = MARK_BEGIN + json.dumps({"records": {}}) + MARK_END
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(5)
+    port = srv.getsockname()[1]
+
+    def serve():
+        while True:
+            try:
+                conn, _ = srv.accept()
+            except OSError:
+                return
+            buf, req = b"", None
+            while True:
+                chunk = conn.recv(65536)
+                if not chunk:
+                    break
+                buf += chunk
+                try:
+                    req = json.loads(buf)
+                    break
+                except json.JSONDecodeError:
+                    continue
+            if req is not None:
+                conn.sendall(json.dumps({"status": "success", "result": {"executed": True, "result": out}}).encode())
+            conn.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    br = SocketBridge(port=port, timeout=5)
+    br.PROBE_TIMEOUT = 0.3
+    assert br.call("poll", {}) == {"records": {}}
+    assert br.protocol == "community"
+    srv.close()
 
 
 def test_socket_bridge_not_running():

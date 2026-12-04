@@ -146,7 +146,7 @@ def _free_port() -> int:
 def two_blenders():
     ports = [_free_port(), _free_port()]
     procs = [local_server.spawn(p) for p in ports]
-    yield [SocketBridge("127.0.0.1", p) for p in ports]
+    yield [SocketBridge("127.0.0.1", p, protocol="community") for p in ports]
     for p, proc in zip(ports, procs):
         local_server.shutdown(p, proc)
 

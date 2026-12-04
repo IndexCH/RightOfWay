@@ -136,7 +136,8 @@ def main(argv=None) -> int:
         hp, ap_ = 9876, 9877
     rows = []
     try:
-        hb, ab = SocketBridge(port=hp), SocketBridge(port=ap_)
+        proto = "community" if args.backend == "local" else None      # 本地的 local_server 说的是社区插件的协议
+        hb, ab = SocketBridge(port=hp, protocol=proto), SocketBridge(port=ap_, protocol=proto)
         for habit in [h.strip() for h in args.habit.split(",") if h.strip()]:
             say("info", f"—— {sc.HABITS[habit]}")
             d = direct(hb, habit)

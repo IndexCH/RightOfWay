@@ -55,7 +55,8 @@ POLICY_MERGE = "merge"          # 可合并对象尝试三方合并，失败再�
 class Runtime(KeyedLedger):
     def __init__(self, human_touched_policy: str = POLICY_DISCARD, selection_occupies: bool = False,
                  reserve_seconds: float = 30.0, pause_on_breach: bool = True, reidentify: bool = True,
-                 loop_repeat: int = 3, loop_window: int = 5, tighten=None) -> None:
+                 loop_repeat: int = 3, loop_window: int = 5, tighten=None, informed_override: bool = False,
+                 latest_instruction: bool = False) -> None:
         """human_touched_policy：R6 的三种策略（丢弃 / 留作候选 / 合并），其余参数见 KeyedLedger。"""
         assert human_touched_policy in (POLICY_DISCARD, POLICY_CANDIDATE, POLICY_MERGE)
         self.human_touched_policy = human_touched_policy
@@ -67,7 +68,8 @@ class Runtime(KeyedLedger):
         self._readers_index: dict[str, list[str]] = {}       # 对象 → 读它的步骤（R12）
         super().__init__(selection_occupies=selection_occupies, reserve_seconds=reserve_seconds,
                          pause_on_breach=pause_on_breach, reidentify=reidentify, loop_repeat=loop_repeat,
-                         loop_window=loop_window, tighten=tighten)
+                         loop_window=loop_window, tighten=tighten, informed_override=informed_override,
+                         latest_instruction=latest_instruction)
 
     # ------------------------------------------------------------------
     # 接上核心的钩子

@@ -20,11 +20,14 @@
 from __future__ import annotations
 
 import logging
+import os
 import threading
 from typing import Any, Optional
 
 from mcp import types
 
+from ..blender import messages as MSG
+from ..blender.records import display
 from ..blender.shared_session import SharedSession
 from .sources import detect_code_tool
 
@@ -59,6 +62,15 @@ OWN_TOOLS = [
         annotations=types.ToolAnnotations(destructiveHint=True)),
 ]
 OWN_NAMES = {t.name for t in OWN_TOOLS}
+# "知情才能改"：只给一个看场景的工具（改属性的小工具说的是"人改过的不会被改"，在这个策略下不成立）
+OWN_TOOLS_INFORMED = [
+    types.Tool(
+        name="rightofway_observe",
+        description="看场景：你上次看之后发生了哪些变化（谁改的、从什么改成了什么），以及哪些部分是人亲手改过的。"
+                    "动手之前先看一下。",
+        inputSchema={"type": "object", "properties": {}},
+        annotations=types.ToolAnnotations(readOnlyHint=True)),
+]
 
 
 def _text(text: str) -> types.TextContent:
@@ -71,8 +83,13 @@ def _error(text: str) -> types.CallToolResult:
 
 class Proxy:
     def __init__(self, session: SharedSession, client, code_tool: Optional[str] = None,
-                 code_param: Optional[str] = None, agent: Optional[str] = None, own_tools: bool = True) -> None:
+                 code_param: Optional[str] = None, agent: Optional[str] = None, own_tools: bool = True,
+                 prompt_marker: Optional[str] = None) -> None:
+        """prompt_marker：一个文件，人每发一条新提示就往里加一行（rightofway.proxy.prompt_hook，例如挂在 Claude Code 的
+        UserPromptSubmit 钩子上）。代理在下一次工具调用时看到它变长了，就知道这是一条新提示（SharedSession.new_prompt）。"""
         self.s, self.client = session, client
+        self.prompt_marker = prompt_marker
+        self._marker_size = self._marker_len()
         self.agent = agent or session.agent
         if self.agent not in session.agent_names:
             session.add_agent(self.agent)
@@ -88,22 +105,42 @@ class Proxy:
     def list_tools(self) -> list[types.Tool]:
         """上游的工具原样转出（去掉 outputSchema：被拒、被包起来的调用给不出上游那种结构化结果），加上自己的小工具。"""
         return ([t.model_copy(update={"outputSchema": None}) for t in self.upstream.values()]
-                + (OWN_TOOLS if self.own_tools else []))
+                + ((OWN_TOOLS_INFORMED if self.s.informed else OWN_TOOLS) if self.own_tools else []))
+
+    def _marker_len(self) -> int:
+        try:
+            return os.path.getsize(self.prompt_marker) if self.prompt_marker else 0
+        except OSError:
+            return 0
+
+    def _sync_prompt(self) -> None:
+        """人发了新提示吗（标记文件变长了）：是的话，到这一刻为止人的修改都比它早，之后的都比它新。"""
+        n = self._marker_len()
+        if n > self._marker_size:
+            self._marker_size = n
+            self.s.new_prompt(self.agent)
+            log.info("人发了一条新的提示")
 
     def call_tool(self, name: str, args: Optional[dict] = None) -> types.CallToolResult:
         args = dict(args or {})
         with self.lock:
             try:
-                if name == self.code_tool:
-                    return self._code(args)
-                if self.own_tools and name in OWN_NAMES:
-                    return self._own(name, args)
-                if name in self.upstream:
-                    return self._typed(name, args)
-                return _error(f"没有这个工具：{name}")
+                self._sync_prompt()
+                res = self._dispatch(name, args)
             except Exception as e:                   # noqa: BLE001
                 log.exception("工具调用出错：%s", name)
                 return _error(f"RightOfWay 代理出错：{type(e).__name__}: {e}")
+        log.info("调用 %s：%s", name, "有没生效或出错的部分" if res.isError else "完成")
+        return res
+
+    def _dispatch(self, name: str, args: dict) -> types.CallToolResult:
+        if name == self.code_tool:
+            return self._code(args)
+        if self.own_tools and name in OWN_NAMES:
+            return self._own(name, args)
+        if name in self.upstream:
+            return self._typed(name, args)
+        return _error(f"没有这个工具：{name}")
 
     # ------------------------------------------------------------------
     def _code(self, args: dict) -> types.CallToolResult:
@@ -112,7 +149,8 @@ class Proxy:
             return _error(f"缺少参数 {self.code_param}")
         rep = self.s.run_agent(code, label=self.code_tool, agent=self.agent)
         out = rep.stdout.rstrip()
-        return self._result(rep, [_text((f"脚本输出：\n{out}\n\n" if out else "") + rep.text)])
+        parts = ([f"脚本输出：\n{out}"] if out else []) + ([f"result：\n{rep.result}"] if getattr(rep, "result", None) else [])
+        return self._result(rep, [_text("\n\n".join(parts + [rep.text]))])
 
     def _typed(self, name: str, args: dict) -> types.CallToolResult:
         ann = self.upstream[name].annotations
@@ -125,6 +163,8 @@ class Proxy:
         notes = []
         if missed:
             notes.append("你上次看场景之后，发生了这些变化：\n" + "\n".join("- " + x for x in missed))
+            if self.s.informed and MSG.by_human(missed):
+                notes += MSG.human_rules(self.s, self.agent)
         if rep.status != "ok" or self._notable(rep):
             notes.append(rep.text)
         if notes:
@@ -140,7 +180,20 @@ class Proxy:
             caps = self.s.capabilities
             if caps.get("restore_deleted") is False:
                 lines.append("注意：这个应用恢复不了被删掉的对象。人改过的对象（以及它们的父对象）请不要删除，删了就是违规。")
-            if prot:
+            if prot and self.s.informed:
+                vals = self.s.values
+                lines.append("人亲手改过的部分和现在的值：")
+                for c, faces in prot.items():
+                    if c not in view:
+                        continue
+                    name = display(view[c], c)
+                    if "*" in faces or len(faces) >= len(view[c].get("aspects") or faces) > 1:
+                        lines.append(f"- {name}（整个对象）")                     # 人新建的，或者每个面都改过
+                    else:
+                        lines += [f"- {name} 的{self.s.labels.get(f, f)} = {vals.get(c, {}).get(f, '?')}" for f in faces]
+            if self.s.informed and (prot or MSG.by_human(obs.lines)):
+                lines += MSG.human_rules(self.s, self.agent)
+            if prot and not self.s.informed:
                 lines.append("现在不能改的部分（人改过、人正在改，或者别的 AI 刚改过）：" + "；".join(
                     view[c]["name"] + ("（整个对象）" if "*" in faces else "：" + "、".join(
                         self.s.labels.get(f, f) for f in faces)) for c, faces in prot.items() if c in view))

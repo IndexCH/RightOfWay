@@ -305,3 +305,16 @@ def test_old_experiment_scenes_do_not_interfere(br):
     mat_id = bpy.data.materials["RightOfWay_Leaf"]["rightofway_id"]
     assert any(u.startswith(mat_id + "#") for u in rep.committed)
     assert rep.outside["modified"] == [] and rep.outside["created"] == [] and rep.outside["deleted"] == []
+
+
+def test_agent_result_variable_is_passed_back(br):
+    """AI 的代码留在 result 变量里的 dict 交回去（Blender 官方 MCP 的约定）；序列化不了的用 repr；没有就是 None。"""
+    import json
+    s = SharedSession(Runtime(), br)
+    s.start()
+    rep = s.run_agent("import bpy\nresult = {'n': len(bpy.data.objects), 'thing': bpy.data}\nprint('hi')")
+    assert rep.stdout.strip() == "hi"
+    got = json.loads(rep.result)
+    assert got["n"] == len(bpy.data.objects) and isinstance(got["thing"], str)
+    assert s.run_agent("x = 1").result is None
+    assert s.run_agent("result = 'not a dict'").result is None

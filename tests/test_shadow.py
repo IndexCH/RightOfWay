@@ -13,7 +13,7 @@ from experiments import exp_s_shadow as es  # noqa: E402
 def two_blenders():
     procs = [(9890, local_server.spawn(9890)), (9891, local_server.spawn(9891))]
     try:
-        yield SocketBridge(port=9890), SocketBridge(port=9891)
+        yield SocketBridge(port=9890, protocol="community"), SocketBridge(port=9891, protocol="community")
     finally:
         for port, p in procs:
             local_server.shutdown(port, p)

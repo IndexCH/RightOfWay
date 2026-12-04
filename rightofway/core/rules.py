@@ -9,6 +9,7 @@
   它自己                               能
   人，或者来源不明                     不能，直到交还。交还是一个事件，谁来触发在核心之外：
                                        人自己，或者替人判断的一层（AI 看过这一版之后，判断它的修改不违背人的意图）
+                                       可选的策略"知情才能改"（informed）：和下一行一样，先看过这一版，才能改
   别的 AI（以及适配侧起名的其他作者）   先看过这一版，才能改
 
 "人或来源不明改的、还没交还"是一种状态（hold），和"最后是谁改的"分开记：AI 违规改了人改过的东西，账本照实记这个 AI
@@ -75,11 +76,14 @@ class Last:
     held: Optional[str] = None
 
 
-def judge(last: Last, agent: str, seen: Optional[int]) -> Optional[dict]:
+def judge(last: Last, agent: str, seen: Optional[int], informed: bool = False) -> Optional[dict]:
     """判断表：这个 AI 现在能不能改这个单元。返回 None 表示能；否则是要保持的原因
     （{"reason": ..., "by"?: 先改的 AI, "source"?: 来源不明的来源}）。
-    seen：这个 AI 看过的这个单元（或容器）的版本；None 表示从没看过。"""
-    if last.held:
+    seen：这个 AI 看过的这个单元（或容器）的版本；None 表示从没看过。
+    informed：可选的策略"知情才能改"。人（或来源不明）改过、还没交还的单元，这个 AI 看过人改成的这一版之后可以改，
+    和"别的 AI 改过的，先看过这一版才能改"是同一条规则；没看过的照旧保持。改不改由知道任务的 AI 自己决定，
+    核心只保证它是知情的。默认关：人交还之前都不能改。"""
+    if last.held and not (informed and seen is not None and seen >= last.stamp):
         return {"reason": KEEP_HUMAN, **({"source": last.held} if is_external(last.held) else {})}
     cat = category(last.author, last.kind)
     if cat == BASELINE or last.author == agent:
@@ -91,13 +95,31 @@ def judge(last: Last, agent: str, seen: Optional[int]) -> Optional[dict]:
     return {"reason": KEEP_OTHER_AGENT, "by": last.author}
 
 
-def judge_tombstone(last: Last, agent: str, seen: Optional[int]) -> Optional[dict]:
+def may_override(seen: Optional[int], stamp: int, *, informed: bool = False, latest: bool = False,
+                 edit_seq: Optional[int] = None, prompt_seq: Optional[int] = None) -> bool:
+    """人（或来源不明）改过、还没交还的单元，这个 AI 现在能不能改（两种可选的策略；都关着时不能，直到交还）。
+
+    informed  知情才能改：它看过人改成的这一版（seen >= stamp）。
+    latest    以最近的人的指令为先：人的手动修改和人的提示排在同一条时间线上，后来的为准。AI 的写入不是新指令，
+              它在执行的是一条旧提示，所以按那条提示的时间算。于是：
+                人的修改晚于这个 AI 正在执行的提示（edit_seq > prompt_seq）：修改更新，这次任务里不能改，
+                  AI 知不知道都一样（"知道你改了"不等于"你同意它改"）；等人的下一条提示。
+                人的修改早于提示：提示更新，AI 看过这一版之后可以改（改不改由知道提示内容的 AI 决定）。
+              还没记过提示（prompt_seq 为 None）时，人的修改都算更新的。"""
+    if not (informed or latest) or seen is None or seen < stamp:
+        return False
+    if latest and (prompt_seq is None or (edit_seq is not None and edit_seq > prompt_seq)):
+        return False
+    return True
+
+
+def judge_tombstone(last: Last, agent: str, seen: Optional[int], informed: bool = False) -> Optional[dict]:
     """墓碑（删掉的单元）：AI 能不能把它补回来。和单元用同一张表，看的是删掉它的是谁（last.author）：
     人或来源不明删的，人交还之前不能补回；它自己删的能；别的 AI 删的，先看过这次删除。
     AI 违规删掉了人改过的东西时，这个单元仍然归人（hold），但删掉它的是这个 AI——墓碑按删的人算，不按 hold 算。"""
     if category(last.author, last.kind) not in (HUMAN, EXTERNAL):
         last = Last(last.author, last.kind, last.stamp, None)
-    return judge(last, agent, seen)
+    return judge(last, agent, seen, informed)
 
 
 # ---------------------------------------------------------------------------

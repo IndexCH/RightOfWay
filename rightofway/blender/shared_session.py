@@ -108,6 +108,7 @@ class AgentReport:
     candidates: list[str] = field(default_factory=list)
     error: Optional[str] = None
     stdout: str = ""
+    result: Optional[str] = None                  # AI 的代码留在 result 变量里的数据（JSON 文字），没有就是 None
     seconds: float = 0.0
     undo_pushed: bool = False
     protected: bool = True                        # False 表示对照组：没有做保护
@@ -145,6 +146,8 @@ class AgentReport:
     actions: list[dict] = field(default_factory=list)
     # 执行之后的收尾（认回、恢复、核对）出错了（14.8）：这时按场景的实际状态记账，这里是出错的那一行
     finish_error: Optional[str] = None
+    # "知情才能改"：这一步里 AI 改掉的、人改过的部分（它事先看过人改成的那一版）：[{id, object, face, label}]
+    overrode: list[dict] = field(default_factory=list)
 
 
 @dataclass
@@ -257,6 +260,55 @@ class SharedSession:
         self.agent_names[agent] = display or agent
         if self._started and agent not in self.agent_views:
             self._see(agent)
+            self._unseen_if_informed(agent)
+
+    @property
+    def informed(self) -> bool:
+        """策略"知情才能改"（rules.judge 的 informed）：人改过的部分，AI 看过人改成的那一版之后可以改。"""
+        return bool(getattr(self.rt, "informed_override", False))
+
+    @property
+    def latest(self) -> bool:
+        """策略"以最近的人的指令为先"（rules.may_override 的 latest）。"""
+        return bool(getattr(self.rt, "latest_instruction", False))
+
+    def new_prompt(self, agent: Optional[str] = None) -> None:
+        """人给这个 AI 发了一条新的提示（或者它的会话刚开始）。先把到这一刻为止人的修改记进来（它们比这条提示早），
+        再记下提示的位置：之后观察到的人的修改都比它新，这次任务里 AI 改不动（"以最近的人的指令为先"）。"""
+        agent = agent or self.agent
+        if self._started and not self._doubts:
+            self.poll()
+        self.rt.mark_prompt(agent)
+        if self._started:
+            self._save()
+
+    def human_parts(self, agent: Optional[str] = None) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+        """人（或来源不明）改过、还没交还的部分，分成两份 {对象编号: [面]}：早于这个 AI 正在执行的提示的、晚于它的。
+        不是"以最近的人的指令为先"时都算早的。删掉的对象也在里面。"""
+        agent = agent or self.agent
+        ps = self.rt.prompt_seq.get(agent) if self.latest else None
+        old: dict[str, list[str]] = {}
+        new: dict[str, list[str]] = {}
+        for uid, o in sorted(self.rt.objects.items()):
+            if o.retracted or (o.human_touched is None and o.occupancy is None):
+                continue
+            cid, face = split_unit(uid)
+            es = self.rt.human_edit_seq(o)
+            newer = self.latest and es is not None and (ps is None or es > ps)
+            (new if newer else old).setdefault(cid, []).append(face or "*")
+        return old, new
+
+    def part_name(self, cid: str) -> str:
+        if cid in self._view:
+            return display(self._view[cid], cid)
+        return self.human_deleted.get(cid) or next(
+            (str(o.content.get("name")) for u, o in self.rt.objects.items()
+             if split_unit(u)[0] == cid and isinstance(o.content, dict) and o.content.get("name")), cid)
+
+    def _unseen_if_informed(self, agent: str) -> None:
+        """"知情才能改"时，中途加入的 AI 什么都还没被告知：它看过（observe）或者执行过一次、被告知之后才算知情。"""
+        if self.informed:
+            self.rt.mark_seen(agent, versions={})
 
     @property
     def _incr(self) -> bool:
@@ -987,14 +1039,20 @@ class SharedSession:
                           human_since=human_since, outside=res.get("outside", {}),
                           inexact=res["inexact"], renamed=res["renamed"], fallback=res.get("fallback", []),
                           dangling=res["dangling"], candidates=res.get("candidates", []), error=res["error"],
-                          stdout=res["stdout"], seconds=res["seconds"], undo_pushed=res["undo_pushed"],
+                          stdout=res["stdout"], result=res.get("agent_result"), seconds=res["seconds"],
+                          undo_pushed=res["undo_pushed"],
                           protected=protect, before=before, after_raw=raw, after=after,
                           plan=plan if protect else {})
         if protect:
+            held = ({u for u in ub if self.rt.touched_by_human(u)} if self.informed else set())   # 结算前：人改过、还没交还的
             st = self.rt.settle(permit, ub, ur, ua, step_id=step_id, produce_type=OBJECT_TYPE,
                                 refused=prep.refused, refused_deletes=prep.refused_deletes,
                                 identity=res.get("identity") if permit.reidentify else None, rows=rows)
             self._report_from(rep, st, before, raw, after)
+            for uid in sorted(u for u in st.applied if u in held):
+                cid, face = split_unit(uid)
+                rep.overrode.append({"id": cid, "object": display(before.get(cid) or raw.get(cid) or after.get(cid), cid),
+                                     "face": face, "label": MSG.label(face, self.labels) if face else "整个对象"})
         else:
             self._control_accounting(rep, permit, step_id, ub, ua, ur, before, raw)
         if prep.commands is not None:
@@ -1039,6 +1097,8 @@ class SharedSession:
         offers = self._offers(rep, permit) if protect else []
         if offers:
             rep.alert = "\n".join(x for x in [rep.alert] + offers if x)
+        if rep.overrode or (self.informed and protect and rep.resurrections):   # 知情才能改：AI 改了人改过的部分，让人看得见
+            rep.alert = "\n".join(x for x in (rep.alert, MSG.override_alert(self, rep)) if x)
         if res.get("forged_release"):
             rep.alert = "\n".join(x for x in (rep.alert, "注意：AI 的代码试图替你交还对象，已经撤销。") if x)
         return rep
@@ -1393,6 +1453,7 @@ class SharedSession:
         for a in self.agent_names:
             if a not in self.agent_views or a not in self.rt.seen:
                 self._see(a)
+                self._unseen_if_informed(a)
 
     def _reconcile(self) -> Records:
         """接着存下的账本，和现在的场景对一遍：先查清结果没收到的执行；剩下的差异是代理没运行期间发生的，
@@ -1582,6 +1643,7 @@ class SharedSession:
                                 **({"source": k["source"]} if k.get("source") else {}),
                                 **({"whole_object": True} if k.get("whole_object") else {}),
                                 **({"ancestor": True} if k.get("ancestor") else {}),
+                                **({"after_prompt": True} if k.get("after_prompt") else {}),
                                 **({"precheck": True} if k.get("precheck") else {})})
         rep.skipped += [{"id": uid, "name": name(uid), "reason": R_REVERTED} for uid in st.reverted]
         rep.skipped.sort(key=lambda x: x["id"])

@@ -143,7 +143,8 @@ class KeyedLedger:
 
     def __init__(self, selection_occupies: bool = False, reserve_seconds: float = 30.0, pause_on_breach: bool = True,
                  reidentify: bool = True, loop_repeat: int = 3, loop_window: int = 5,
-                 tighten: Optional[R.Tightener] = None) -> None:
+                 tighten: Optional[R.Tightener] = None, informed_override: bool = False,
+                 latest_instruction: bool = False) -> None:
         """reidentify：认回同一个对象（design_v0.5.md 12.4、12.5，默认打开）。一次执行里 Agent 删掉一个对象、
         又新建了同一个父对象下名字（或去掉应用自动加的重名后缀后的名字）和类型都一样的对象时，按同一个对象处理：
         新对象接过旧对象的编号。同一条规则还用来拦下"补回人删掉的对象"（墓碑）、
@@ -151,6 +152,12 @@ class KeyedLedger:
         只有接入代码在连接时的自测（learn_app）里说明支持，才会写进许可单。
         tighten：可选的一层（以后的意图层），可以让许可单多保持一些单元，不能少（rules.tighten）。"""
         self.reidentify = reidentify
+        # 策略"知情才能改"（rules.judge 的 informed）：人改过的单元，AI 看过人改成的那一版之后可以改；默认关
+        self.informed_override = informed_override or latest_instruction
+        # 策略"以最近的人的指令为先"（rules.may_override 的 latest）：在"知情才能改"之上，人的修改晚于这个 Agent
+        # 正在执行的提示时，这次任务里不能改。prompt_seq：每个 Agent 正在执行的那条提示在事件序号上的位置
+        self.latest_instruction = latest_instruction
+        self.prompt_seq: dict[str, int] = {}
         self.app: dict = {}                                   # 连接时探测出的应用能力（learn_app）
         self.wanted_gone: dict[str, dict[str, dict]] = {}     # Agent → {它想删、因为人改过而保留下来的对象: 行}
         self.identity_log: list[dict] = []                    # 认回的记录：哪次执行、哪个对象、置信等级
@@ -424,8 +431,39 @@ class KeyedLedger:
                 return holder
         return None
 
-    def _temporary(self, agent_id: str, oid: str, obj: Optional[ObjectState] = None) -> Optional[dict]:
-        occupied = obj.occupancy.holder if obj is not None and obj.occupancy is not None else None
+    def mark_prompt(self, agent_id: str) -> None:
+        """人给这个 Agent 发了一条新的提示（或者它的会话刚开始）：之后观察到的人的修改都比这条提示新。
+        调用之前先把到这一刻为止的人的修改记进来（它们比这条提示早）。"""
+        self._actor(agent_id)
+        self._emit("prompt/marked", agent=agent_id)
+        self.prompt_seq[agent_id] = self._seq
+
+    def human_edit_seq(self, obj: Optional[ObjectState]) -> Optional[int]:
+        """人（或来源不明）最后一次改这个单元在事件序号上的位置；不归人时是 None。基线算人的：0。"""
+        if obj is None:
+            return None
+        ht = obj.human_touched
+        if ht is not None:
+            for v in reversed(obj.versions):
+                if v.version == ht.since_version:
+                    return v.seq
+            return 0
+        return obj.occupancy.since_seq if obj.occupancy is not None else None
+
+    def _may_override(self, agent_id: str, oid: str, obj: Optional[ObjectState], seen) -> tuple[bool, bool]:
+        """(这个 Agent 现在可以改人改过的这个单元吗, 不能改是不是因为人的修改比它正在执行的提示新)。"""
+        if obj is None or not self.informed_override:
+            return False, False
+        es, ps = self.human_edit_seq(obj), self.prompt_seq.get(agent_id)
+        ok = R.may_override(seen.get(oid, -1), self._last(obj).stamp, informed=True, latest=self.latest_instruction,
+                            edit_seq=es, prompt_seq=ps)
+        newer = bool(self.latest_instruction and es is not None and (ps is None or es > ps))
+        return ok, newer
+
+    def _temporary(self, agent_id: str, oid: str, obj: Optional[ObjectState] = None,
+                   known: bool = False) -> Optional[dict]:
+        """known："知情才能改"打开、并且这个 Agent 看过这个单元现在这一版：人的占用不再挡它（选中、预留照旧）。"""
+        occupied = obj.occupancy.holder if obj is not None and obj.occupancy is not None and not known else None
         return R.temporary(agent_id, other={"reason": KEEP_SELECTED} if self._selected_by(oid) is not None else None,
                            reserved=self.reservations.get(oid), occupied=occupied)
 
@@ -434,17 +472,22 @@ class KeyedLedger:
         """这个 Agent 现在能不能改这个单元：返回要保持的原因，None 表示能。seen 默认是它上次看到的版本。"""
         if obj is None:
             obj = self.objects.peek(oid)
-        why = self._temporary(agent_id, oid, obj)
+        if seen is None:
+            seen = self.seen.get(agent_id) or SeenMap(self)
+        known, newer = self._may_override(agent_id, oid, obj, seen)
+        mark = (lambda w: {**w, "after_prompt": True} if newer and w.get("reason") == KEEP_HUMAN else w)
+        why = self._temporary(agent_id, oid, obj, known)
         if why is not None:
-            return why
+            return mark(why)
         if obj is None:
             if self.baseline_owner is not None and self._baseline_content(oid) is not None:
                 return self._decorate_keep(oid, True, {"reason": KEEP_HUMAN})
             return None
-        if seen is None:
-            seen = self.seen.get(agent_id) or SeenMap(self)
-        why = R.judge(self._last(obj), agent_id, seen.get(oid, -1))
-        return None if why is None else self._decorate_keep(oid, obj.human_touched is not None, why)
+        last = self._last(obj)
+        if known and last.held:                       # 可以改：按"已经交还"判（最后是别的 AI 改的，照旧要先看过）
+            last = R.Last(last.author, last.kind, last.stamp, None)
+        why = R.judge(last, agent_id, seen.get(oid, -1))
+        return None if why is None else self._decorate_keep(oid, obj.human_touched is not None, mark(why))
 
     def admit(self, agent_id: str) -> Permit:
         """为这个 Agent 的一次执行开许可单（spec/core.md 第 5 节）：总闸 → 每个单元：暂时不能改的情况（选中、预留、
@@ -546,7 +589,10 @@ class KeyedLedger:
             content = obj.content
             if obj.retracted or not _is_deleted(content) or not obj.versions:
                 continue
-            why = R.judge_tombstone(self._last(obj), agent_id, seen.get(oid, -1))
+            last = self._last(obj)
+            if self._may_override(agent_id, oid, obj, seen)[0]:
+                last = R.Last(last.author, last.kind, last.stamp, None)
+            why = R.judge_tombstone(last, agent_id, seen.get(oid, -1))
             if why is None or why["reason"] != KEEP_HUMAN:
                 continue                          # Agent 自己删的、人已经交还；别的 AI 删的（见上）
             if content.get("kind") == "data" and not (content.get("users") or 0):
@@ -832,6 +878,12 @@ class KeyedLedger:
         if why is not None:
             return why
         self._settle_commit(op_id, agent, obj, f if f is not None else _deleted_like(b), step_id)
+        if self.informed_override and obj.occupancy is not None:
+            # 知情才能改：AI 知道这是人改的、还是改了（人让它改的）。这个单元不再算人正在改的
+            holder, obj.occupancy = obj.occupancy.holder, None
+            self._touch(uid)
+            self._emit("occupancy/released", objectId=uid, holder=holder, by=agent)
+            self._on_released(uid)
         return None
 
     def _settle_create(self, op_id: str, agent: str, uid: str, f: Any, step_id: Optional[str],

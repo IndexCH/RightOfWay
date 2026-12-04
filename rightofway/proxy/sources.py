@@ -111,7 +111,8 @@ def detect_code_tool(tools: Iterable[Any]) -> tuple[Optional[str], Optional[str]
         params = [p for p in props if p.lower() in CODE_PARAMS and props[p].get("type") == "string" and p in required]
         if not params:
             continue
-        score = sum(w in t.name.lower() for w in ("execute", "run", "code", "script"))
+        # 名字一样像的（Blender 官方的 execute_blender_code 和 execute_blender_code_for_cli），取只需要代码这一个参数的
+        score = (sum(w in t.name.lower() for w in ("execute", "run", "code", "script")), -len(required))
         if best is None or score > best[0]:
             best = (score, t.name, params[0])
     return (best[1], best[2]) if best else (None, None)

@@ -31,11 +31,11 @@ ROOT = Path(__file__).resolve().parent.parent
 def made():
     clients = []
 
-    def make(**app_kw):
+    def make(informed=False, **app_kw):
         app = FakeApp(**app_kw)
         client = SyncMCPClient.in_memory(fake_upstream.build(app))
         clients.append(client)
-        s = SharedSession(Runtime(), MCPBridge(client, "execute_code", "code", FakeSource()))
+        s = SharedSession(Runtime(informed_override=informed), MCPBridge(client, "execute_code", "code", FakeSource()))
         s.start()
         p = Proxy(s, client)
         assert not p.call_tool("execute_code", {"code": sf.ai_build()}).isError
@@ -186,7 +186,7 @@ def test_proxy_speaks_mcp(made):
 
 def test_stdio_end_to_end_through_two_hops():
     """AI 客户端 ──stdio──▶ python -m rightofway.proxy ──stdio──▶ 假的应用 MCP 服务器。"""
-    cmd = [sys.executable, "-m", "rightofway.proxy", "--app", "fake", "--",
+    cmd = [sys.executable, "-m", "rightofway.proxy", "--app", "fake", "--policy", "strict", "--",
            sys.executable, "-m", "rightofway.proxy.fake_upstream"]
     client = SyncMCPClient.stdio(cmd, env={"PYTHONPATH": str(ROOT)}, cwd=str(ROOT))
     try:
@@ -196,6 +196,21 @@ def test_stdio_end_to_end_through_two_hops():
         assert not r.isError and "新建 Ground" in r.content[0].text
         r = client.call_tool("rightofway_delete_object", {"object": "Rock_2"})
         assert not r.isError and "删除 Rock_2" in r.content[0].text
+    finally:
+        client.close()
+
+
+def test_stdio_default_policy_is_latest():
+    """不给 --policy 时是"以最近的人的指令为先"：只多出一个看场景的工具，说明里是这条规则。"""
+    cmd = [sys.executable, "-m", "rightofway.proxy", "--app", "fake", "--",
+           sys.executable, "-m", "rightofway.proxy.fake_upstream"]
+    client = SyncMCPClient.stdio(cmd, env={"PYTHONPATH": str(ROOT)}, cwd=str(ROOT))
+    try:
+        names = [t.name for t in client.list_tools()]
+        assert "rightofway_observe" in names and "rightofway_set_property" not in names
+        r = client.call_tool("execute_code", {"code": sf.ai_build()})
+        assert not r.isError and "新建 Ground" in r.content[0].text
+        assert "你上次看场景之后没有变化" in client.call_tool("rightofway_observe", {}).content[0].text
     finally:
         client.close()
 
@@ -239,3 +254,194 @@ def test_real_blender_mcp_upstream():
             client.close()
     finally:
         blender.kill()
+
+
+def test_detect_code_tool_prefers_the_tool_that_only_needs_code():
+    """Blender 官方的 MCP 服务器有两个带 code 参数的工具，名字一样像：取只需要代码这一个参数的那个。"""
+    from types import SimpleNamespace as T
+
+    from rightofway.proxy.sources import detect_code_tool
+    cli = T(name="execute_blender_code_for_cli", inputSchema={
+        "properties": {"blend_file": {"type": "string"}, "code": {"type": "string"}}, "required": ["blend_file", "code"]})
+    live = T(name="execute_blender_code", inputSchema={"properties": {"code": {"type": "string"}}, "required": ["code"]})
+    assert detect_code_tool([cli, live]) == ("execute_blender_code", "code")
+    assert detect_code_tool([live, cli]) == ("execute_blender_code", "code")
+
+
+# ---------------------------------------------------------------------------
+# 策略"知情才能改"（--policy informed）：只保住 AI 还没看到的人的修改；看到之后改不改由 AI 决定
+# ---------------------------------------------------------------------------
+LOWER = "scene.set('Leaf_3', 'location', [0, 0, 1.6])"
+
+
+def test_informed_rule_in_the_judge_table():
+    from rightofway.core import rules as R
+    held = R.Last("yuan", "human", 3, "yuan")
+    assert R.judge(held, "a", 3) == {"reason": R.KEEP_HUMAN}                     # 默认：人交还之前都不能改
+    assert R.judge(held, "a", 2, informed=True) == {"reason": R.KEEP_HUMAN}      # 没看过人改成的这一版
+    assert R.judge(held, "a", None, informed=True) == {"reason": R.KEEP_HUMAN}
+    assert R.judge(held, "a", 3, informed=True) is None                          # 看过了：可以改
+    assert R.judge_tombstone(held, "a", 3, informed=True) is None
+
+
+def test_informed_stale_write_is_put_back_and_the_next_one_goes_through(made):
+    app, p = made(informed=True, unique_names=True)
+    sf.human_e(app)                                                       # 人把 Leaf_3 往上挪，AI 还不知道
+    r = p.call_tool("execute_code", {"code": LOWER})
+    assert r.isError and _loc(app, "Leaf_3")[2] == 2.2                    # 按旧印象写的：保住人的
+    assert "你写的时候还不知道" in _text(r) and "先保持原样，问人" in _text(r) and "新的目标" not in _text(r)
+    r = p.call_tool("execute_code", {"code": LOWER})                      # 被告知之后还要改（人让它改的）：放行
+    assert not r.isError and _loc(app, "Leaf_3")[2] == 1.6
+    assert "你这一步改动了人亲手改过的部分：Leaf_3 的Location" in _text(r)
+    assert "改了你改过的部分" in app.notifications[-1]                     # 人看得见
+    assert app.find("Leaf_3") not in p.s.protected()                      # 不再算人的决定
+    assert check_session(p.s) == []
+
+
+def test_informed_observe_tells_then_allows(made):
+    app, p = made(informed=True, unique_names=True)
+    assert [t.name for t in p.list_tools() if t.name.startswith("rightofway_")] == ["rightofway_observe"]
+    sf.human_e(app)
+    t = _text(p.call_tool("rightofway_observe", {}))
+    assert "人 修改了 Leaf_3" in t and "人亲手改过的部分和现在的值" in t and "Leaf_3 的Location = " in t
+    assert "先保持原样，问人" in t and "不能改" not in t
+    r = p.call_tool("execute_code", {"code": "scene.set('Leaf_1', 'location', [5, 5, 5])"})
+    assert not r.isError and _loc(app, "Leaf_3")[2] == 2.2                # 没碰人的：不提醒
+    assert "改动了人亲手改过的部分" not in _text(r)
+    r = p.call_tool("execute_code", {"code": LOWER})
+    assert not r.isError and _loc(app, "Leaf_3")[2] == 1.6
+    assert check_session(p.s) == []
+
+
+def test_informed_read_tool_carries_the_rule(made):
+    app, p = made(informed=True, unique_names=True)
+    sf.human_e(app)
+    t = _text(p.call_tool("get_scene_info", {}))
+    assert "人 修改了 Leaf_3" in t and "先保持原样，问人" in t
+    assert not p.call_tool("execute_code", {"code": LOWER}).isError       # 读的时候已经被告知
+
+
+def test_informed_agent_that_joins_later_starts_uninformed(made):
+    app, p = made(informed=True, unique_names=True)
+    sf.human_e(app)
+    p.call_tool("rightofway_observe", {})
+    late = Proxy(p.s, p.client, agent="late")                             # 中途加入：什么都还没被告知
+    r = late.call_tool("execute_code", {"code": LOWER})
+    assert r.isError and _loc(app, "Leaf_3")[2] == 2.2
+    assert not late.call_tool("execute_code", {"code": LOWER}).isError
+
+
+def test_strict_is_still_the_default(made):
+    app, p = made(unique_names=True)
+    sf.human_e(app)
+    p.call_tool("rightofway_observe", {})
+    r = p.call_tool("execute_code", {"code": LOWER})
+    assert r.isError and _loc(app, "Leaf_3")[2] == 2.2 and "新的目标" in _text(r)
+
+
+# ---------------------------------------------------------------------------
+# 策略"以最近的人的指令为先"（--policy latest）：人的手动修改和人的提示排在同一条时间线上，后来的为准。
+# AI 的写入按它正在执行的那条提示的时间算。
+# ---------------------------------------------------------------------------
+@pytest.fixture
+def made_latest(tmp_path):
+    clients = []
+
+    def make(**app_kw):
+        app = FakeApp(**app_kw)
+        client = SyncMCPClient.in_memory(fake_upstream.build(app))
+        clients.append(client)
+        s = SharedSession(Runtime(latest_instruction=True), MCPBridge(client, "execute_code", "code", FakeSource()))
+        s.start()
+        marker = tmp_path / "prompts.jsonl"
+        p = Proxy(s, client, prompt_marker=str(marker))
+        assert not p.call_tool("execute_code", {"code": sf.ai_build()}).isError
+        return app, p, marker
+    yield make
+    for c in clients:
+        c.close()
+
+
+def _prompt(marker):
+    from rightofway.proxy import prompt_hook
+    import io
+    old, sys.stdin = sys.stdin, io.TextIOWrapper(io.BytesIO(b'{"prompt": "x"}'))
+    try:
+        assert prompt_hook.main([str(marker)]) == 0
+    finally:
+        sys.stdin = old
+
+
+def test_latest_rule():
+    from rightofway.core import rules as R
+    ok = lambda **kw: R.may_override(**kw)                                 # noqa: E731
+    assert not ok(seen=3, stamp=3)                                           # 两种策略都关着
+    assert ok(seen=3, stamp=3, informed=True) and not ok(seen=2, stamp=3, informed=True)
+    assert ok(seen=3, stamp=3, latest=True, edit_seq=10, prompt_seq=12)      # 人先改、后发的提示：提示更新
+    assert not ok(seen=3, stamp=3, latest=True, edit_seq=13, prompt_seq=12)  # 提示之后人才改：修改更新，看过也不行
+    assert not ok(seen=2, stamp=3, latest=True, edit_seq=10, prompt_seq=12)  # 还没看过
+    assert not ok(seen=3, stamp=3, latest=True, edit_seq=10, prompt_seq=None)   # 还没记过提示
+
+
+def test_latest_edit_during_the_task_stays_until_the_next_prompt(made_latest):
+    app, p, marker = made_latest(unique_names=True)
+    _prompt(marker)                                                        # 人发了提示，AI 开始干活
+    assert not p.call_tool("execute_code", {"code": "scene.set('Leaf_1', 'location', [5, 5, 5])"}).isError
+    sf.human_e(app)                                                        # 任务进行中，人把 Leaf_3 往上挪
+    r = p.call_tool("execute_code", {"code": LOWER})                       # AI 按旧印象写：保住人的
+    assert r.isError and _loc(app, "Leaf_3")[2] == 2.2
+    assert "在你这次任务开始之后改的，比你正在执行的指令新" in _text(r) and "这次任务里不要改动" in _text(r)
+    r = p.call_tool("execute_code", {"code": LOWER})                       # 它已经知道了，再写：还是不行
+    assert r.isError and _loc(app, "Leaf_3")[2] == 2.2
+    t = _text(p.call_tool("rightofway_observe", {}))
+    assert "人在你这次任务开始之后亲手改的：Leaf_3 的Location" in t
+    _prompt(marker)                                                        # 人的下一条提示（比那次修改新）
+    r = p.call_tool("execute_code", {"code": LOWER})                       # 提示要求改：放行，并让人看得见
+    assert not r.isError and _loc(app, "Leaf_3")[2] == 1.6
+    assert "你这一步改动了人亲手改过的部分：Leaf_3 的Location" in _text(r)
+    assert "改了你改过的部分" in app.notifications[-1]
+    assert check_session(p.s) == []
+
+
+def test_latest_edit_before_the_prompt_can_be_changed_once_seen(made_latest):
+    app, p, marker = made_latest(unique_names=True)
+    sf.human_e(app)                                                        # 人先改
+    _prompt(marker)                                                        # 再发提示
+    r = p.call_tool("execute_code", {"code": LOWER})                       # 还没被告知：先保住，告诉它
+    assert r.isError and _loc(app, "Leaf_3")[2] == 2.2 and "先保持原样，问人" in _text(r)
+    assert "这次任务开始之后" not in _text(r)
+    assert not p.call_tool("execute_code", {"code": LOWER}).isError and _loc(app, "Leaf_3")[2] == 1.6
+
+
+def test_latest_deleted_during_the_task_is_not_rebuilt_until_the_next_prompt(made_latest):
+    app, p, marker = made_latest(unique_names=True)
+    _prompt(marker)
+    p.call_tool("rightofway_observe", {})
+    app.delete("Rock_2")                                                   # 任务进行中，人删掉一块石头
+    rebuild = sf._code(sf._REBUILD, plan=sf.PLAN_ADJUST)
+    r = p.call_tool("execute_code", {"code": rebuild})
+    assert r.meta["rightofway"]["identity"]["recreate_blocked"] == ["Rock_2"]
+    r = p.call_tool("execute_code", {"code": rebuild})                     # 知道了也不行
+    assert r.meta["rightofway"]["identity"]["recreate_blocked"] == ["Rock_2"]
+    names = lambda: [o["name"] for o in app.objects.values()]             # noqa: E731
+    assert "Rock_2" not in names()
+    _prompt(marker)
+    r = p.call_tool("execute_code", {"code": rebuild})                     # 下一条提示之后可以
+    assert r.meta["rightofway"]["identity"]["recreate_blocked"] == [] and "Rock_2" in names()
+
+
+def test_latest_without_a_marker_the_session_start_is_the_prompt(made):
+    app = FakeApp(unique_names=True)
+    client = SyncMCPClient.in_memory(fake_upstream.build(app))
+    try:
+        s = SharedSession(Runtime(latest_instruction=True), MCPBridge(client, "execute_code", "code", FakeSource()))
+        s.start()
+        s.new_prompt()                                                     # make_proxy 在 --policy latest 时做的事
+        p = Proxy(s, client)
+        assert not p.call_tool("execute_code", {"code": sf.ai_build()}).isError
+        sf.human_e(app)
+        assert p.call_tool("execute_code", {"code": LOWER}).isError
+        assert p.call_tool("execute_code", {"code": LOWER}).isError       # 没有新提示：一直保住
+        assert _loc(app, "Leaf_3")[2] == 2.2
+    finally:
+        client.close()

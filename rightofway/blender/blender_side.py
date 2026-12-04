@@ -382,6 +382,10 @@ def _data_collections():
         for p in bpy.types.BlendData.bl_rna.properties:
             if p.type != "COLLECTION" or p.identifier == "objects":
                 continue
+            if getattr(p.fixed_type, "identifier", None) == "ID":
+                # 元素类型是抽象的 ID：这是把别的集合合在一起看的视图（Blender 5.2 里的 bpy.data.all_ids，5.0 里没有），
+                # 不是装数据块的地方。算进来的话每个数据块会出现两次，对象也会被当成数据块
+                continue
             try:
                 coll = getattr(bpy.data, p.identifier)
             except Exception:
@@ -1272,6 +1276,25 @@ def _scan(scene, prefix, force=(), sweep=True, full=False, test=False):
         if labels != c["labels"]:
             c["labels"], c["labels_n"] = labels, c["n"]
     return c, xs, changed
+
+
+RESULT_MAX = 20000
+
+
+def _agent_result(ns):
+    """AI 的代码留在 result 变量里的数据，转成 JSON 文字交回去；没有（或者不是 dict、是空的）返回 None。
+    有的应用 MCP 服务器约定用这个变量交回数据而不是打印（Blender 官方的：把一个 dict 赋给 result）。
+    序列化不了的东西用 repr 代替（和官方插件一样）；太长的只留开头。"""
+    val = ns.get("result")
+    if not isinstance(val, dict) or not val:
+        return None
+    try:
+        text = json.dumps(val, ensure_ascii=False, default=repr)
+    except Exception:
+        text = repr(val)
+    if len(text) > RESULT_MAX:
+        text = text[:RESULT_MAX] + "…（共 %d 个字符，只显示开头）" % len(text)
+    return text
 
 
 def _emit(c, cid, old, xs):
@@ -2320,7 +2343,7 @@ def notify(args):
     shown = False
     try:
         wm = bpy.context.window_manager
-        if wm.windows:
+        if wm.windows and not bpy.app.background:    # 后台模式也有一个窗口对象，但没有界面：在那里弹菜单会让 Blender 崩溃
             buttons = actions and _ensure_operator()
 
             def draw(menu, _context):
@@ -2489,9 +2512,10 @@ def run_agent(args):
     requests_before = [dict(r) for r in state.requests]
     out = io.StringIO()
     error = None
+    ns = {"bpy": bpy, "__name__": "__rightofway_agent__"}
     try:
         with contextlib.redirect_stdout(out):
-            exec(args["code"], {"bpy": bpy, "__name__": "__rightofway_agent__"})
+            exec(args["code"], ns)
     except (Exception, SystemExit):                  # AI 的代码出错、或者调用了 exit()：只算它的代码出错，不能让 Blender 退出
         error = traceback.format_exc(limit=3)
     # 只有人能交还、说"不是同一个"：AI 的代码改了这些请求的，撤销并报告（14.4）
@@ -2500,6 +2524,7 @@ def run_agent(args):
         _state().requests[:] = requests_before
     res = _wrap_up(pid, st, error, out.getvalue(), "RightOfWay: AI 脚本")
     res["forged_release"] = forged
+    res["agent_result"] = _agent_result(ns)
     res["requests"] = _take_requests()
     _journal_put(pid, {"status": "done", "result": res})
     return res

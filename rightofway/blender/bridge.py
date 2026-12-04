@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import base64
 import contextlib
 import glob
 import hashlib
@@ -21,6 +22,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import zlib
 from pathlib import Path
 from typing import Any, Optional
 
@@ -119,24 +121,111 @@ class _CachedCalls:
 
 
 class SocketBridge(_CachedCalls, _Commands):
-    """通过现成的 Blender MCP 插件执行代码。插件那边不需要任何修改。"""
+    """通过现成的 Blender MCP 插件执行代码。插件那边不需要任何修改。
+
+    认识两种插件（默认都监听 9876）：
+      lab        Blender 官方的（Blender Lab 的 MCP 插件，Blender 5.1 起）。请求和回复都是以 \\0 结尾的 JSON：
+                 {"type": "execute", "code": ..., "strict_json": false}；代码打印的内容在回复的 stdout 里
+      community  社区的（ahujasid/blender-mcp）。{"type": "execute_code", "params": {"code": ...}}，回复没有分隔符
+    protocol="auto"（默认）：第一次调用时先按官方的格式问一句，几秒内没有按那个格式回答，就按社区的来。
+    也可以直接指定：参数 protocol，或者环境变量 RIGHTOFWAY_BLENDER_ADDON=lab|community。"""
+
+    PROBE_TIMEOUT = 5.0
 
     # 用 127.0.0.1 而不是 localhost：Windows 上 localhost 会先尝试 IPv6（::1），插件只监听 IPv4，
     # 每次连接要等约 2 秒失败后才退回 IPv4
-    def __init__(self, host: str = "127.0.0.1", port: int = 9876, timeout: float = 60.0) -> None:
+    def __init__(self, host: str = "127.0.0.1", port: int = 9876, timeout: float = 60.0,
+                 protocol: Optional[str] = None) -> None:
         self.host, self.port, self.timeout = host, port, timeout
+        self.protocol = (protocol or os.environ.get("RIGHTOFWAY_BLENDER_ADDON") or "auto").lower()
+
+    def _unreachable(self, e: Exception) -> "BridgeError":
+        return BridgeError(
+            f"连不上 Blender MCP 插件（{self.host}:{self.port}）：{e}\n"
+            "请确认 Blender 已打开，并且 MCP 插件的服务已经启动（官方插件：偏好设置 → 插件 → MCP，显示 Server is running；"
+            "社区插件：3D 视图右侧栏的 BlenderMCP 标签里点连接/启动服务器）。")
+
+    def _lab(self, code: str, timeout: float) -> Optional[dict]:
+        """官方插件：一次连接一条请求，请求和回复都以 \\0 结尾。"""
+        request = (json.dumps({"type": "execute", "code": code, "strict_json": False}) + "\0").encode("utf-8")
+        buf = bytearray()
+        with socket.create_connection((self.host, self.port), timeout=timeout) as sock:
+            sock.sendall(request)
+            while b"\0" not in buf:
+                chunk = sock.recv(1 << 20)
+                if not chunk:
+                    break
+                buf += chunk
+        if not buf:
+            return None
+        res = json.loads(bytes(buf).partition(b"\0")[0])
+        return res if isinstance(res, dict) else None
+
+    # 官方插件带界面运行时，由定时器轮询：每个 tick 每个连接只读 4096 字节（不活动时 1 秒一个 tick，刚执行过请求之后
+    # 的 5 秒内 0.25 秒一个），一条请求 40 个 tick 还没收完就断开（"Client timed out"）。所以一条请求最多约 160 KB，
+    # 接入代码的全文（约 200 KB）发不过去。做法：压缩后再发（约 60 KB）；压缩后还是太大的，分几条发、最后一条拼起来执行。
+    LAB_PLAIN = 3000            # 这么短的代码原样发（一个 tick 之内）
+    LAB_PART = 80_000           # 一条请求里最多带这么多字节的压缩内容（20 个 tick，离 40 个 tick 的上限留一半）
+    _LAB_RUN = ("exec(compile({src}, '<rightofway>', 'exec'), {{'bpy': __import__('bpy')}})\n"
+                "result = {{}}\n")
+
+    def _lab_pieces(self, code: str) -> list:
+        """发给官方插件的一段或几段代码，按顺序执行，最后一段的回复是这次调用的结果。
+
+        官方插件每次在一个新的命名空间里执行，并且要求执行完后那里的 result 是一个 dict；接入代码有自己的全局名字
+        （其中就有叫 result 的），所以放进它自己的命名空间里执行，外面只留一个空的 result。"""
+        if len(code) <= self.LAB_PLAIN:
+            return [self._LAB_RUN.format(src=repr(code))]
+        data = base64.b64encode(zlib.compress(code.encode("utf-8"), 9)).decode("ascii")
+        unpack = "__import__('zlib').decompress(__import__('base64').b64decode({data})).decode('utf-8')"
+        wake = "result = {}\n"       # 先发一条很短的：执行过请求之后定时器转到快的那一档，后面大的那条收得快四倍
+        if len(data) <= self.LAB_PART:
+            return [wake, self._LAB_RUN.format(src=unpack.format(data=repr(data)))]
+        key = "_rightofway_parts_" + hashlib.sha256(data.encode("ascii")).hexdigest()[:12]
+        store = "__import__('bpy').app.driver_namespace"
+        pieces = [f"{store}[{key!r}] = []\nresult = {{}}\n"]
+        for i in range(0, len(data), self.LAB_PART):
+            pieces.append(f"{store}[{key!r}].append({data[i:i + self.LAB_PART]!r})\nresult = {{}}\n")
+        pieces.append(self._LAB_RUN.format(src=unpack.format(data=f"''.join({store}.pop({key!r}))")))
+        return pieces
+
+    def _detect(self) -> str:
+        try:
+            res = self._lab("result = {'rightofway_probe': 1}", self.PROBE_TIMEOUT)
+        except ConnectionRefusedError as e:
+            raise self._unreachable(e) from e
+        except (OSError, ValueError):                 # 超时、读不懂：不是官方的格式
+            return "community"
+        ok = bool(res) and res.get("status") == "ok" and (res.get("result") or {}).get("rightofway_probe") == 1
+        return "lab" if ok else "community"
 
     def execute(self, code: str) -> str:
         """发送一段代码，返回它打印出来的内容。"""
+        if self.protocol == "auto":
+            self.protocol = self._detect()
+        if self.protocol == "lab":
+            try:
+                response = None
+                for piece in self._lab_pieces(code):
+                    response = self._lab(piece, self.timeout)
+                    if not response or response.get("status") != "ok":
+                        break
+            except OSError as e:
+                raise self._unreachable(e) from e
+            except ValueError as e:
+                raise BridgeError(f"Blender MCP 插件的回复读不懂：{e}") from e
+            if response is None:
+                raise BridgeError("Blender MCP 插件关闭了连接，没有返回结果")
+            if response.get("status") != "ok":
+                raise BridgeError("Blender 里执行出错：" + str(response.get("message")))
+            return str(response.get("stdout") or "")
         request = json.dumps({"type": "execute_code", "params": {"code": code}}).encode("utf-8")
         try:
             with socket.create_connection((self.host, self.port), timeout=self.timeout) as sock:
                 sock.sendall(request)
                 response = receive_json(sock)
         except OSError as e:
-            raise BridgeError(
-                f"连不上 Blender MCP 插件（{self.host}:{self.port}）：{e}\n"
-                "请确认 Blender 已打开，并在 3D 视图右侧栏的 BlenderMCP 标签里点了连接/启动服务器。") from e
+            raise self._unreachable(e) from e
         if response is None:
             raise BridgeError("Blender MCP 插件关闭了连接，没有返回结果")
         if response.get("status") != "success":
